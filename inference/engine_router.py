@@ -48,6 +48,8 @@ class InferenceRouter:
         fallback_to_ollama: bool = True,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        if "max_new_tokens" in kwargs and "max_tokens" not in kwargs:
+            kwargs["max_tokens"] = kwargs.pop("max_new_tokens")
         if backend == "mlx":
             try:
                 self.ollama.unload_all_models()
@@ -93,6 +95,8 @@ class InferenceRouter:
         fallback_to_ollama: bool = True,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        if "max_new_tokens" in kwargs and "max_tokens" not in kwargs:
+            kwargs["max_tokens"] = kwargs.pop("max_new_tokens")
         if backend == "mlx":
             try:
                 self.ollama.unload_all_models()
