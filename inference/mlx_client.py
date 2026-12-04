@@ -84,39 +84,46 @@ class MLXClient(InferenceBackend):
         if not ok:
             raise MLXInferenceError(reason)
 
-        from mlx_lm import generate as mlx_generate
+        acq_ok, acq_msg = resource_manager.acquire_workload("inference")
+        if not acq_ok:
+            raise MLXInferenceError(acq_msg)
 
-        self._ensure_loaded(model)
-        full_prompt = f"{system}\n\n{prompt}" if system else prompt
-        if hasattr(self._tokenizer, "apply_chat_template"):
-            msgs = []
-            if system:
-                msgs.append({"role": "system", "content": system})
-            msgs.append({"role": "user", "content": prompt})
-            try:
-                full_prompt = self._tokenizer.apply_chat_template(
-                    msgs, tokenize=False, add_generation_prompt=True
-                )
-            except Exception:
-                pass
+        try:
+            from mlx_lm import generate as mlx_generate
 
-        max_tokens = int(kwargs.get("max_tokens", 512))
-        t0 = time.perf_counter()
-        text = mlx_generate(
-            self._model,
-            self._tokenizer,
-            prompt=full_prompt,
-            max_tokens=max_tokens,
-            verbose=False,
-        )
-        elapsed = round(time.perf_counter() - t0, 2)
-        return {
-            "backend": "mlx",
-            "model": model,
-            "response": text,
-            "wall_time_sec": elapsed,
-            "tokens_per_sec": round(len(text.split()) * 1.3 / max(elapsed, 0.01), 2),
-        }
+            self._ensure_loaded(model)
+            full_prompt = f"{system}\n\n{prompt}" if system else prompt
+            if hasattr(self._tokenizer, "apply_chat_template"):
+                msgs = []
+                if system:
+                    msgs.append({"role": "system", "content": system})
+                msgs.append({"role": "user", "content": prompt})
+                try:
+                    full_prompt = self._tokenizer.apply_chat_template(
+                        msgs, tokenize=False, add_generation_prompt=True
+                    )
+                except Exception:
+                    pass
+
+            max_tokens = min(int(kwargs.get("max_tokens", 512)), 2048)
+            t0 = time.perf_counter()
+            text = mlx_generate(
+                self._model,
+                self._tokenizer,
+                prompt=full_prompt,
+                max_tokens=max_tokens,
+                verbose=False,
+            )
+            elapsed = round(time.perf_counter() - t0, 2)
+            return {
+                "backend": "mlx",
+                "model": model,
+                "response": text,
+                "wall_time_sec": elapsed,
+                "tokens_per_sec": round(len(text.split()) * 1.3 / max(elapsed, 0.01), 2),
+            }
+        finally:
+            resource_manager.release_workload()
 
     def chat(
         self,

@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from core.config import settings
 from core.database import db
-from inference.ollama_client import ollama_client
+from inference.engine_router import inference_router
 from retrieval.engine import retrieval_engine
 
 
@@ -58,7 +58,7 @@ def run_startup_lab(
         "Respond in clean, structured Markdown with tables and bullet points."
     )
 
-    gen = ollama_client.generate(prompt=prompt, model=model, system=system_prompt, temperature=0.3)
+    gen = inference_router.generate(prompt=prompt, model=model, system=system_prompt, temperature=0.3, fallback_to_ollama=True)
     project_id = str(uuid.uuid4())
     settings.OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = settings.OUTPUTS_DIR / f"startup_{module_type}_{project_id[:8]}.md"

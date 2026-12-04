@@ -1,0 +1,1267 @@
+=== FILE: app/server.py ===
+from contextlib import asynccontextmanager
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from urllib.parse import urlparse
+
+from agents.startup_lab import STARTUP_MODULES, run_startup_lab
+from core.config import settings
+from core.database import db
+from core.resource_manager import apply_offline_environment, resource_manager
+from finance.engine import (
+    FinancialInputs,
+    compute_financial_model,
+    export_financial_workbook,
+    verify_financial_model,
+)
+from inference.engine_router import inference_router
+from inference.ollama_client import OllamaOfflineError, ollama_client
+from nec.engine import load_practice_cases, solve_nec_challenge
+from nec.workflow import (
+    create_workflow,
+    export_workflow_deliverables,
+    get_workflow,
+    list_workflows,
+    run_stage,
+    update_and_approve_stage,
+)
+from presentations.generator import create_docx, create_pptx, export_to_pdf
+from research.engine import run_deep_research
+from retrieval.engine import retrieval_engine
+from training.lab import (
+    create_starter_business_dataset,
+    list_adapters,
+    prepare_instruction_dataset,
+    run_lora_training,
+)
+from tools_hub.mcp_client import call_mcp_tool, list_local_mcp_servers, list_mcp_tools
+from tools_hub.registry import add_repo, discover_skills, list_installed_tools, list_repos, run_rtk_command
+
+apply_offline_environment()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if retrieval_engine.stats()["total_documents"] == 0:
+        retrieval_engine.index_directory(settings.KNOWLEDGE_LIBRARY_DIR)
+    yield
+
+
+app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, lifespan=lifespan)
+
+static_dir = settings.BASE_DIR / "ui" / "static"
+static_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+
+@app.middleware("http")
+async def no_cache_ui_middleware(request: Request, call_next):
+    """Prevent stale browser caching of HTML/JS/CSS on localhost:8000."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
+def _is_allowed_ws_origin(origin: Optional[str]) -> bool:
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    return parsed.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket) -> None:
+    origin = websocket.headers.get("origin")
+    if not _is_allowed_ws_origin(origin):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    await websocket.send_json({"type": "status", "app": settings.APP_NAME, "offline_mode": settings.OFFLINE_MODE})
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            if raw.startswith("{"):
+                import json as _json
+                try:
+                    req_data = _json.loads(raw)
+                    if req_data.get("action") == "ask" and req_data.get("message"):
+                        await websocket.send_json({"type": "stage", "status": "retrieving"})
+                        hits = retrieval_engine.search(req_data["message"], top_k=4)
+                        ctx = "\n\n".join(f"[{h['filename']}, p.{h['page_number']}]\n{h['text']}" for h in hits)
+                        prompt = f"Local Context:\n{ctx}\n\nQuestion: {req_data['message']}" if ctx else req_data["message"]
+                        await websocket.send_json({"type": "stage", "status": "generating"})
+                        res = ollama_client.generate(prompt=prompt, model=req_data.get("model"))
+                        await websocket.send_json({"type": "done", "reply": res["response"], "model": res["model"], "tokens_per_sec": res["tokens_per_sec"]})
+                        continue
+                except Exception as exc:
+                    await websocket.send_json({"type": "error", "detail": str(exc)})
+                    continue
+            await websocket.send_json({"type": "ack", "echo": raw[:200]})
+    except WebSocketDisconnect:
+        pass
+
+
+# --- Request Models ---
+class ChatRequest(BaseModel):
+    message: str
+    conversation_id: Optional[str] = None
+    model: Optional[str] = None
+    backend: str = "airllm"
+    use_rag: bool = True
+
+
+class ResearchRequest(BaseModel):
+    question: str
+    model: Optional[str] = None
+    export_docx: bool = False
+
+
+class StartupLabRequest(BaseModel):
+    startup_name: str
+    idea_description: str
+    module_type: str
+    target_market: str = "India"
+    model: Optional[str] = None
+
+
+class FinanceRequest(BaseModel):
+    business_name: str = "Venture Alpha"
+    currency: str = "INR"
+    months: int = 12
+    initial_cash: float = 500000.0
+    starting_customers: int = 50
+    monthly_new_customers: int = 25
+    monthly_churn_rate: float = 0.04
+    price_per_unit: float = 2000.0
+    variable_cost_per_unit: float = 500.0
+    fixed_monthly_opex: float = 120000.0
+    monthly_marketing_spend: float = 40000.0
+    tax_rate: float = 0.25
+    export_xlsx: bool = True
+
+
+class PitchRequest(BaseModel):
+    title: str
+    subtitle: str = "Executive Presentation"
+    deck_type: str = "pitch_deck"
+    slides: List[Dict[str, Any]]
+    export_pdf: bool = False
+
+
+class DocxRequest(BaseModel):
+    title: str
+    sections: List[Dict[str, Any]]
+    export_pdf: bool = False
+
+
+class NecSolveRequest(BaseModel):
+    prompt_text: str = ""
+    mode: str = "case_solver"
+    case_id: Optional[str] = None
+    case_title: Optional[str] = None
+    duration_minutes: int = 30
+    model: Optional[str] = None
+    generate_exports: bool = True
+
+
+class SearchRequest(BaseModel):
+    query: str
+    top_k: int = 6
+    category: Optional[str] = None
+
+
+class BenchmarkRequest(BaseModel):
+    model: str
+    num_ctx: int = 8192
+
+
+class TrainingRunRequest(BaseModel):
+    dataset_name: str = "starter_business"
+    iters: int = 20
+    lora_layers: int = 4
+
+
+class SettingUpdateRequest(BaseModel):
+    key: str
+    value: Any
+
+
+# --- Startup Hook handled via lifespan ---
+
+
+# --- UI Entry ---
+@app.get("/", response_class=HTMLResponse)
+def serve_ui() -> HTMLResponse:
+    index_file = settings.BASE_DIR / "ui" / "index.html"
+    if not index_file.exists():
+        return HTMLResponse("<h1>V Business Intelligence UI not found</h1>", status_code=404)
+    return HTMLResponse(index_file.read_text(encoding="utf-8"))
+
+
+# --- System & Status ---
+@app.get("/api/status")
+def get_status() -> Dict[str, Any]:
+    from inference.airllm_adapter import airllm_adapter
+    airllm_ok = airllm_adapter.is_available()
+    airllm_models = airllm_adapter.list_local_models()
+    active_model = airllm_models[0]["name"] if airllm_models else "AirLLM 4.0.1 (No model downloaded yet)"
+    return {
+        "app": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "offline_mode": settings.OFFLINE_MODE,
+        "ollama_healthy": airllm_ok,
+        "airllm_ready": airllm_ok,
+        "airllm_models": airllm_models,
+        "active_model": active_model,
+        "installed_models": [m["name"] for m in airllm_models],
+        "running_models": [],
+        "system": resource_manager.get_system_stats(),
+        "knowledge": retrieval_engine.stats(),
+        "generated_files_count": len(db.list_generated_files(limit=100)),
+    }
+
+
+@app.get("/api/backends")
+def list_backends() -> Dict[str, Any]:
+    return inference_router.list_backends()
+
+
+@app.get("/api/offline/doctor")
+def offline_doctor() -> Dict[str, Any]:
+    """Verify 100% offline readiness + 16 GB RAM / 512 GB SSD hardware health."""
+    import os
+    from inference.airllm_adapter import airllm_adapter
+    from tools_hub.mcp_client import list_local_mcp_servers
+
+    sys_stats = resource_manager.get_system_stats()
+    can_run, run_msg = resource_manager.check_can_run(required_free_gb=1.5)
+    checks = {
+        "offline_mode_enforced": bool(settings.OFFLINE_MODE and not settings.ALLOW_EXTERNAL_NETWORK),
+        "hf_offline_env": os.environ.get("HF_HUB_OFFLINE") == "1" and os.environ.get("TRANSFORMERS_OFFLINE") == "1",
+        "local_embeddings_ready": settings.EMBEDDING_LOCAL_PATH.exists(),
+        "ollama_ready": ollama_client.is_healthy(),
+        "airllm_mlx_ready": airllm_adapter.is_available(),
+        "tesseract_installed": bool(shutil.which("tesseract")),
+        "powerpoint_mcp_ready": any(s["name"] == "powerpoint-mcp" and s["offline_allowed"] for s in list_local_mcp_servers()),
+        "ram_16gb_ok": sys_stats["ram_percent"] < settings.RAM_CRITICAL_PERCENT,
+        "swap_ok": sys_stats["swap_used_gb"] < settings.MAX_SWAP_GB,
+        "ssd_512gb_ok": sys_stats["disk_free_gb"] >= settings.MIN_FREE_DISK_GB,
+    }
+    return {
+        "all_ok": all(checks.values()) and can_run,
+        "resource_status": run_msg,
+        "limits": {
+            "ram_cap_gb": settings.TOTAL_RAM_GB,
+            "ssd_cap_gb": settings.TOTAL_SSD_GB,
+            "min_free_ssd_gb": settings.MIN_FREE_DISK_GB,
+            "max_swap_gb": settings.MAX_SWAP_GB,
+            "default_num_ctx": settings.DEFAULT_NUM_CTX,
+            "max_num_ctx": settings.MAX_NUM_CTX,
+        },
+        "system": sys_stats,
+        "checks": checks,
+    }
+
+
+@app.post("/api/models/unload")
+def unload_models() -> Dict[str, Any]:
+    ollama_client.unload_all_models()
+    return {"status": "unloaded", "running_models": ollama_client.get_running_models()}
+
+
+@app.post("/api/system/optimize")
+def optimize_system() -> Dict[str, Any]:
+    """Free temporary files, run Python GC, unload stray models, and return fresh 16GB/512GB stats."""
+    import gc
+    from inference.engine_router import inference_router
+
+    inference_router.mlx.unload()
+    ollama_client.unload_all_models()
+    removed_tmp = 0
+    if settings.OUTPUTS_DIR.exists():
+        for tmp in settings.OUTPUTS_DIR.glob("_tmp_*"):
+            try:
+                tmp.unlink()
+                removed_tmp += 1
+            except Exception:
+                pass
+    gc.collect()
+    return {
+        "status": "optimized",
+        "removed_temp_files": removed_tmp,
+        "system": resource_manager.get_system_stats(),
+    }
+
+
+@app.post("/api/models/benchmark")
+def benchmark_model(req: BenchmarkRequest) -> Dict[str, Any]:
+    try:
+        return ollama_client.benchmark_model(model=req.model, num_ctx=req.num_ctx)
+    except OllamaOfflineError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/settings")
+def update_setting(req: SettingUpdateRequest) -> Dict[str, Any]:
+    db.set_setting(req.key, req.value)
+    return {"status": "saved", "key": req.key, "value": req.value}
+
+
+# --- Ask V (Chat + Local RAG) ---
+@app.post("/api/ask")
+def ask_v(req: ChatRequest) -> Dict[str, Any]:
+    conv_id = req.conversation_id or str(uuid.uuid4())
+    model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
+
+    citations = []
+    context_block = ""
+    if req.use_rag:
+        hits = retrieval_engine.search(req.message, top_k=5)
+        citations = [{"filename": h["filename"], "page_number": h["page_number"], "score": h["score"]} for h in hits]
+        if hits:
+            context_block = "\n\n".join(
+                f"[{h['filename']}, p.{h['page_number']}]\n{h['text']}" for h in hits
+            )
+
+    history = db.get_messages(conv_id)[-6:]
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are V Business Intelligence, an offline-first specialist business, startup, finance, "
+                "and NEC competition analyst. Cite local sources as [filename, p.X] when provided. "
+                "Never claim live internet access."
+            ),
+        }
+    ]
+    for h in history:
+        messages.append({"role": h["role"], "content": h["content"]})
+
+    user_content = req.message
+    if context_block:
+        user_content = f"Local Knowledge Context:\n{context_block}\n\nUser Question: {req.message}"
+    messages.append({"role": "user", "content": user_content})
+
+    try:
+        chosen_model = req.model
+        if req.backend == "airllm" and not chosen_model:
+            from inference.airllm_adapter import airllm_adapter
+            local_airllm = airllm_adapter.list_local_models()
+            if local_airllm:
+                chosen_model = local_airllm[0]["path"]
+        res = inference_router.chat(
+            messages=messages,
+            backend="airllm",
+            model=chosen_model,
+            fallback_to_ollama=False,
+            num_ctx=settings.DEFAULT_NUM_CTX,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+    reply_text = res.get("message") or res.get("response", "")
+    used_model = res.get("model", model)
+    db.save_message(conv_id, req.message[:60], used_model, "user", req.message)
+    db.save_message(conv_id, req.message[:60], used_model, "assistant", reply_text, citations)
+
+    return {
+        "conversation_id": conv_id,
+        "backend": res.get("backend", req.backend),
+        "model": used_model,
+        "reply": reply_text,
+        "citations": citations,
+        "tokens_per_sec": res.get("tokens_per_sec", 0.0),
+    }
+
+
+@app.get("/api/conversations")
+def list_conversations() -> List[Dict[str, Any]]:
+    return db.list_conversations()
+
+
+# --- Deep Research ---
+@app.post("/api/research")
+def deep_research(req: ResearchRequest) -> Dict[str, Any]:
+    model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
+    try:
+        return run_deep_research(question=req.question, model=model, export_docx=req.export_docx)
+    except OllamaOfflineError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/research/history")
+def research_history() -> List[Dict[str, Any]]:
+    return db.list_research_reports()
+
+
+# --- Startup Lab ---
+@app.get("/api/startup/modules")
+def startup_modules() -> Dict[str, str]:
+    return STARTUP_MODULES
+
+
+@app.post("/api/startup/run")
+def startup_run(req: StartupLabRequest) -> Dict[str, Any]:
+    model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
+    try:
+        return run_startup_lab(
+            startup_name=req.startup_name,
+            idea_description=req.idea_description,
+            module_type=req.module_type,
+            target_market=req.target_market,
+            model=model,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except OllamaOfflineError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+# --- Financial Studio ---
+@app.post("/api/finance/model")
+def run_finance(req: FinanceRequest) -> Dict[str, Any]:
+    inp = FinancialInputs(
+        business_name=req.business_name,
+        currency=req.currency,
+        months=req.months,
+        initial_cash=req.initial_cash,
+        starting_customers=req.starting_customers,
+        monthly_new_customers=req.monthly_new_customers,
+        monthly_churn_rate=req.monthly_churn_rate,
+        price_per_unit=req.price_per_unit,
+        variable_cost_per_unit=req.variable_cost_per_unit,
+        fixed_monthly_opex=req.fixed_monthly_opex,
+        monthly_marketing_spend=req.monthly_marketing_spend,
+        tax_rate=req.tax_rate,
+    )
+    model = compute_financial_model(inp)
+    verification = verify_financial_model(model)
+    xlsx_path = str(export_financial_workbook(model)) if req.export_xlsx else None
+    return {
+        "model": model,
+        "verification": verification,
+        "xlsx_path": xlsx_path,
+    }
+
+
+# --- Pitch Studio ---
+@app.post("/api/pitch/pptx")
+def build_pptx(req: PitchRequest) -> Dict[str, Any]:
+    res = create_pptx(
+        title=req.title,
+        subtitle=req.subtitle,
+        slides_spec=req.slides,
+        deck_type=req.deck_type,
+    )
+    if req.export_pdf:
+        try:
+            pdf_res = export_to_pdf(Path(res["filepath"]))
+            res["pdf_filepath"] = pdf_res["filepath"]
+        except Exception as exc:
+            res["pdf_error"] = str(exc)
+    return res
+
+
+@app.post("/api/pitch/docx")
+def build_docx(req: DocxRequest) -> Dict[str, Any]:
+    res = create_docx(title=req.title, sections=req.sections)
+    if req.export_pdf:
+        try:
+            pdf_res = export_to_pdf(Path(res["filepath"]))
+            res["pdf_filepath"] = pdf_res["filepath"]
+        except Exception as exc:
+            res["pdf_error"] = str(exc)
+    return res
+
+
+# --- NEC Battle Mode ---
+@app.get("/api/nec/cases")
+def nec_cases() -> List[Dict[str, Any]]:
+    return load_practice_cases()
+
+
+@app.post("/api/nec/solve")
+def nec_solve(req: NecSolveRequest) -> Dict[str, Any]:
+    model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
+    try:
+        return solve_nec_challenge(
+            prompt_text=req.prompt_text,
+            mode=req.mode,
+            case_id=req.case_id,
+            case_title=req.case_title,
+            duration_minutes=req.duration_minutes,
+            model=model,
+            generate_exports=req.generate_exports,
+        )
+    except OllamaOfflineError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/nec/sessions")
+def nec_sessions() -> List[Dict[str, Any]]:
+    return db.list_nec_sessions()
+
+
+# --- NEC Staged Guided Workflow ---
+class WorkflowCreateRequest(BaseModel):
+    title: str
+    mode: str = "case_solver"
+    prompt_text: str
+    finance_inputs: Optional[Dict[str, Any]] = None
+
+
+class WorkflowStageRunRequest(BaseModel):
+    model: Optional[str] = None
+
+
+class WorkflowStageApproveRequest(BaseModel):
+    edited_data: Dict[str, Any]
+    approve: bool = True
+    finance_inputs: Optional[Dict[str, Any]] = None
+
+
+class WorkflowExportRequest(BaseModel):
+    slides_override: Optional[List[Dict[str, Any]]] = None
+
+
+@app.get("/api/nec/workflows")
+def api_list_workflows() -> List[Dict[str, Any]]:
+    return list_workflows()
+
+
+@app.post("/api/nec/workflows")
+def api_create_workflow(req: WorkflowCreateRequest) -> Dict[str, Any]:
+    return create_workflow(req.title, req.mode, req.prompt_text, req.finance_inputs)
+
+
+@app.get("/api/nec/workflows/{workflow_id}")
+def api_get_workflow(workflow_id: str) -> Dict[str, Any]:
+    try:
+        return get_workflow(workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/nec/workflows/{workflow_id}/stage/{stage_num}/run")
+def api_run_workflow_stage(workflow_id: str, stage_num: int, req: WorkflowStageRunRequest) -> Dict[str, Any]:
+    model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
+    try:
+        return run_stage(workflow_id, stage_num, model=model)
+    except OllamaOfflineError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/nec/workflows/{workflow_id}/stage/{stage_num}/approve")
+def api_approve_workflow_stage(workflow_id: str, stage_num: int, req: WorkflowStageApproveRequest) -> Dict[str, Any]:
+    return update_and_approve_stage(
+        workflow_id, stage_num, req.edited_data, approve=req.approve, finance_inputs=req.finance_inputs
+    )
+
+
+@app.post("/api/nec/workflows/{workflow_id}/export")
+def api_export_workflow(workflow_id: str, req: WorkflowExportRequest) -> Dict[str, Any]:
+    return export_workflow_deliverables(workflow_id, slides_override=req.slides_override)
+
+
+# --- Knowledge Vault ---
+@app.get("/api/knowledge/documents")
+def list_documents() -> List[Dict[str, Any]]:
+    return db.list_documents()
+
+
+@app.post("/api/knowledge/reindex")
+def reindex_library() -> Dict[str, Any]:
+    return retrieval_engine.index_directory(settings.KNOWLEDGE_LIBRARY_DIR)
+
+
+@app.post("/api/knowledge/upload")
+async def upload_document(file: UploadFile = File(...), category: str = Form("uploaded")) -> Dict[str, Any]:
+    settings.KNOWLEDGE_LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    target_dir = settings.KNOWLEDGE_LIBRARY_DIR / category
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dest = target_dir / Path(file.filename or "upload.txt").name
+    with open(dest, "wb") as f:
+        shutil.copyfileobj(file.file, f)
+    try:
+        return retrieval_engine.index_file(dest, category=category)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/knowledge/search")
+def search_knowledge(req: SearchRequest) -> List[Dict[str, Any]]:
+    return retrieval_engine.search(query=req.query, top_k=req.top_k, category=req.category)
+
+
+# --- Training Lab ---
+@app.post("/api/training/prepare-starter")
+def training_prepare_starter() -> Dict[str, Any]:
+    return create_starter_business_dataset()
+
+
+@app.post("/api/training/run")
+def training_run(req: TrainingRunRequest) -> Dict[str, Any]:
+    try:
+        return run_lora_training(
+            dataset_name=req.dataset_name,
+            iters=req.iters,
+            lora_layers=req.lora_layers,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/training/adapters")
+def training_adapters() -> Dict[str, Any]:
+    return {"adapters": list_adapters(), "runs": db.list_training_runs()}
+
+
+# --- Generated Outputs ---
+@app.get("/api/outputs")
+def list_outputs() -> List[Dict[str, Any]]:
+    return db.list_generated_files()
+
+
+@app.get("/api/outputs/download")
+def download_output(path: str) -> FileResponse:
+    target = Path(path).resolve()
+    if not str(target).startswith(str(settings.OUTPUTS_DIR.resolve())) or not target.exists():
+        raise HTTPException(status_code=404, detail="Output file not found")
+    return FileResponse(path=str(target), filename=target.name)
+
+
+# --- Tools, Skills & Repos Hub (100% Offline) ---
+class RepoAddRequest(BaseModel):
+    name: str
+    location: str
+    index_into_vault: bool = False
+
+
+class RtkRunRequest(BaseModel):
+    subcommand: str = "git status"
+    target_dir: Optional[str] = None
+
+
+@app.get("/api/hub/overview")
+def hub_overview() -> Dict[str, Any]:
+    return {
+        "tools": list_installed_tools(),
+        "skills": discover_skills(),
+        "repos": list_repos(),
+    }
+
+
+@app.post("/api/hub/repos")
+def hub_add_repo(req: RepoAddRequest) -> Dict[str, Any]:
+    return add_repo(name=req.name, path_or_url=req.location, index_into_vault=req.index_into_vault)
+
+
+@app.post("/api/hub/rtk")
+def hub_run_rtk(req: RtkRunRequest) -> Dict[str, Any]:
+    try:
+        return run_rtk_command(subcommand=req.subcommand, target_dir=req.target_dir)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- 100% Offline Local MCP Access ---
+class McpToolsRequest(BaseModel):
+    server_name: str
+
+
+class McpCallRequest(BaseModel):
+    server_name: str
+    tool_name: str
+    arguments: Dict[str, Any] = {}
+
+
+@app.get("/api/mcp/servers")
+def mcp_list_servers() -> List[Dict[str, Any]]:
+    return list_local_mcp_servers()
+
+
+@app.post("/api/mcp/tools")
+def mcp_list_tools(req: McpToolsRequest) -> Dict[str, Any]:
+    try:
+        return list_mcp_tools(req.server_name)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/mcp/call")
+def mcp_invoke_tool(req: McpCallRequest) -> Dict[str, Any]:
+    try:
+        return call_mcp_tool(req.server_name, req.tool_name, req.arguments)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- AirLLM Heavy Local Models (Merged lyogavin/airllm) ---
+class AirLLMDownloadRequest(BaseModel):
+    repo_id: str
+
+
+class AirLLMRunRequest(BaseModel):
+    prompt: str
+    model: str
+    max_new_tokens: int = 64
+    fallback_to_ollama: bool = False
+
+
+@app.get("/api/airllm/status")
+def airllm_status() -> Dict[str, Any]:
+    from inference.airllm_adapter import airllm_adapter
+    return {
+        "available": airllm_adapter.is_available(),
+        "local_models": airllm_adapter.list_local_models(),
+        "macos_supported_architectures": ["LlamaForCausalLM", "MistralForCausalLM"],
+        "recommended_repos": [
+            "deepseek-ai/DeepSeek-R1-Distill-Llama-70B",
+            "mistralai/Mistral-Nemo-Instruct-2407",
+            "mistralai/Mistral-Small-24B-Instruct-2501",
+        ],
+    }
+
+
+@app.post("/api/airllm/download")
+def airllm_download(req: AirLLMDownloadRequest) -> Dict[str, Any]:
+    from inference.airllm_adapter import AirLLMError, airllm_adapter
+    try:
+        return airllm_adapter.download_model(req.repo_id)
+    except AirLLMError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/airllm/run")
+def airllm_run(req: AirLLMRunRequest) -> Dict[str, Any]:
+    try:
+        return inference_router.generate(
+            prompt=req.prompt,
+            backend="airllm",
+            model=req.model,
+            fallback_to_ollama=req.fallback_to_ollama,
+            max_new_tokens=req.max_new_tokens,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class MLXRunRequest(BaseModel):
+    prompt: str
+    model: Optional[str] = None
+    max_tokens: int = 512
+
+
+@app.post("/api/mlx/run")
+def mlx_run(req: MLXRunRequest) -> Dict[str, Any]:
+    try:
+        return inference_router.generate(
+            prompt=req.prompt,
+            backend="mlx",
+            model=req.model,
+            fallback_to_ollama=True,
+            max_tokens=req.max_tokens,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+=== FILE: core/config.py ===
+from pathlib import Path
+from pydantic import ConfigDict
+from pydantic_settings import BaseSettings
+
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    APP_NAME: str = "V Business Intelligence"
+    APP_VERSION: str = "1.0.0"
+
+    # Paths
+    BASE_DIR: Path = BASE_DIR
+    MODELS_DIR: Path = BASE_DIR / "models"
+    EMBEDDINGS_DIR: Path = BASE_DIR / "models" / "embeddings"
+    MLX_MODELS_DIR: Path = BASE_DIR / "models" / "mlx"
+    KNOWLEDGE_LIBRARY_DIR: Path = BASE_DIR / "knowledge_library"
+    DATASETS_DIR: Path = BASE_DIR / "datasets"
+    OUTPUTS_DIR: Path = BASE_DIR / "outputs"
+    DATABASE_DIR: Path = BASE_DIR / "database"
+    CHROMA_DIR: Path = BASE_DIR / "database" / "chroma"
+    SQLITE_PATH: Path = BASE_DIR / "database" / "vbi.db"
+    BACKUPS_DIR: Path = BASE_DIR / "backups"
+    LOGS_DIR: Path = BASE_DIR / "logs"
+
+    # Offline & Security
+    OFFLINE_MODE: bool = True
+    ALLOW_EXTERNAL_NETWORK: bool = False
+
+    # Local Ollama Inference (tuned for 16 GB Unified RAM)
+    OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
+    DEFAULT_MODEL: str = "qwen2.5:1.5b"
+    FAST_MODEL: str = "qwen2.5:1.5b"
+    DEFAULT_NUM_CTX: int = 4096
+    MAX_NUM_CTX: int = 8192
+    OLLAMA_TIMEOUT_SECONDS: float = 360.0
+
+    # Local Embeddings
+    EMBEDDING_MODEL_NAME: str = "BAAI/bge-small-en-v1.5"
+    EMBEDDING_LOCAL_PATH: Path = BASE_DIR / "models" / "embeddings" / "bge-small-en-v1.5"
+
+    # Resource Management (16 GB Unified RAM + 512 GB SSD MacBook)
+    TOTAL_RAM_GB: float = 16.0
+    TOTAL_SSD_GB: float = 512.0
+    RAM_WARNING_PERCENT: float = 85.0
+    RAM_CRITICAL_PERCENT: float = 92.0
+    MAX_SWAP_GB: float = 4.0
+    MIN_FREE_DISK_GB: float = 50.0
+
+    # Chunking
+    CHUNK_SIZE_CHARS: int = 1200
+    CHUNK_OVERLAP_CHARS: int = 200
+
+    model_config = ConfigDict(env_prefix="VBI_")
+
+
+settings = Settings()
+
+
+=== FILE: core/database.py ===
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Generator, List, Optional
+
+from core.config import settings
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Database:
+    """SQLite persistence layer for V Business Intelligence."""
+
+    def __init__(self, db_path: Optional[Path] = None) -> None:
+        self.db_path = db_path or settings.SQLITE_PATH
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextmanager
+    def connect(self) -> Generator[sqlite3.Connection, None, None]:
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS documents (
+                    id TEXT PRIMARY KEY,
+                    filename TEXT NOT NULL,
+                    filepath TEXT NOT NULL,
+                    file_hash TEXT NOT NULL UNIQUE,
+                    file_type TEXT NOT NULL,
+                    category TEXT DEFAULT 'general',
+                    page_count INTEGER DEFAULT 1,
+                    chunk_count INTEGER DEFAULT 0,
+                    ocr_used INTEGER DEFAULT 0,
+                    indexed_at TEXT NOT NULL,
+                    status TEXT DEFAULT 'indexed'
+                );
+
+                CREATE TABLE IF NOT EXISTS conversations (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    citations_json TEXT DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS research_reports (
+                    id TEXT PRIMARY KEY,
+                    question TEXT NOT NULL,
+                    sub_questions_json TEXT NOT NULL,
+                    report_markdown TEXT NOT NULL,
+                    citations_json TEXT NOT NULL,
+                    output_path TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS startup_projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    module_type TEXT NOT NULL,
+                    input_json TEXT NOT NULL,
+                    result_markdown TEXT NOT NULL,
+                    output_path TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS nec_sessions (
+                    id TEXT PRIMARY KEY,
+                    mode TEXT NOT NULL,
+                    case_id TEXT,
+                    case_title TEXT NOT NULL,
+                    duration_minutes INTEGER DEFAULT 30,
+                    solution_json TEXT NOT NULL,
+                    output_files_json TEXT DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS nec_workflows (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    prompt_text TEXT NOT NULL,
+                    current_stage INTEGER DEFAULT 1,
+                    stages_json TEXT NOT NULL,
+                    approved_stages_json TEXT DEFAULT '[]',
+                    finance_inputs_json TEXT DEFAULT '{}',
+                    slides_json TEXT DEFAULT '[]',
+                    updated_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS training_runs (
+                    id TEXT PRIMARY KEY,
+                    base_model TEXT NOT NULL,
+                    dataset_path TEXT NOT NULL,
+                    adapter_dir TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    metrics_json TEXT DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS generated_files (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    file_type TEXT NOT NULL,
+                    module TEXT NOT NULL,
+                    filepath TEXT NOT NULL,
+                    size_bytes INTEGER DEFAULT 0,
+                    validated INTEGER DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+
+    # --- Settings ---
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        with self.connect() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                return default
+            try:
+                return json.loads(row["value"])
+            except json.JSONDecodeError:
+                return row["value"]
+
+    def set_setting(self, key: str, value: Any) -> None:
+        serialized = json.dumps(value) if not isinstance(value, str) else value
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
+                (key, serialized, _utc_now()),
+            )
+
+    # --- Documents ---
+    def get_document_by_hash(self, file_hash: str) -> Optional[Dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM documents WHERE file_hash = ?", (file_hash,)).fetchone()
+            return dict(row) if row else None
+
+    def upsert_document(self, doc: Dict[str, Any]) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO documents (id, filename, filepath, file_hash, file_type, category, page_count, chunk_count, ocr_used, indexed_at, status)
+                VALUES (:id, :filename, :filepath, :file_hash, :file_type, :category, :page_count, :chunk_count, :ocr_used, :indexed_at, :status)
+                ON CONFLICT(id) DO UPDATE SET
+                    filename=excluded.filename,
+                    filepath=excluded.filepath,
+                    chunk_count=excluded.chunk_count,
+                    status=excluded.status,
+                    indexed_at=excluded.indexed_at
+                """,
+                doc,
+            )
+
+    def list_documents(self) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM documents ORDER BY indexed_at DESC").fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_document(self, doc_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+
+    # --- Generated Files ---
+    def register_generated_file(
+        self, file_id: str, title: str, file_type: str, module: str, filepath: str, size_bytes: int, validated: bool = True
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO generated_files (id, title, file_type, module, filepath, size_bytes, validated, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (file_id, title, file_type, module, filepath, size_bytes, 1 if validated else 0, _utc_now()),
+            )
+
+    def list_generated_files(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM generated_files ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # --- Conversations ---
+    def save_message(self, conversation_id: str, title: str, model: str, role: str, content: str, citations: list | None = None) -> None:
+        now = _utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO conversations (id, title, model, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at, model=excluded.model
+                """,
+                (conversation_id, title[:80], model, now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO messages (conversation_id, role, content, citations_json, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (conversation_id, role, content, json.dumps(citations or []), now),
+            )
+
+    def list_conversations(self) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM conversations ORDER BY updated_at DESC LIMIT 30").fetchall()
+            return [dict(r) for r in rows]
+
+    def get_messages(self, conversation_id: str) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC", (conversation_id,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # --- Research, NEC, Training ---
+    def save_research_report(self, report_id: str, question: str, sub_questions: list, report_md: str, citations: list, output_path: str | None) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO research_reports (id, question, sub_questions_json, report_markdown, citations_json, output_path, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (report_id, question, json.dumps(sub_questions), report_md, json.dumps(citations), output_path, _utc_now()),
+            )
+
+    def list_research_reports(self, limit: int = 20) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM research_reports ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_nec_session(self, session_id: str, mode: str, case_id: str | None, case_title: str, duration_minutes: int, solution: dict, output_files: list) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO nec_sessions (id, mode, case_id, case_title, duration_minutes, solution_json, output_files_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (session_id, mode, case_id, case_title, duration_minutes, json.dumps(solution), json.dumps(output_files), _utc_now()),
+            )
+
+    def list_nec_sessions(self, limit: int = 20) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM nec_sessions ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_training_run(self, run_id: str, base_model: str, dataset_path: str, adapter_dir: str, status: str, config: dict, metrics: dict) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO training_runs (id, base_model, dataset_path, adapter_dir, status, config_json, metrics_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET status=excluded.status, metrics_json=excluded.metrics_json
+                """,
+                (run_id, base_model, dataset_path, adapter_dir, status, json.dumps(config), json.dumps(metrics), _utc_now()),
+            )
+
+    def list_training_runs(self) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM training_runs ORDER BY created_at DESC LIMIT 20").fetchall()
+            return [dict(r) for r in rows]
+
+
+db = Database()
+
+
+=== FILE: core/resource_manager.py ===
+import os
+import threading
+import time
+from typing import Any, Dict
+from urllib.parse import urlparse
+
+import psutil
+
+from core.config import settings
+
+
+def apply_offline_environment() -> None:
+    """Enforce offline environment variables so HuggingFace/Chroma/Transformers never phone home."""
+    if settings.OFFLINE_MODE and not settings.ALLOW_EXTERNAL_NETWORK:
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        os.environ["HF_DATASETS_OFFLINE"] = "1"
+        os.environ["ANONYMIZED_TELEMETRY"] = "False"
+        os.environ["CHROMA_TELEMETRY"] = "False"
+
+
+def is_local_url(url: str) -> bool:
+    """Verify that a URL targets localhost/127.0.0.1 only."""
+    parsed = urlparse(url)
+    return parsed.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+class ResourceManager:
+    """Monitors Apple Silicon unified memory, disk space, and coordinates heavy AI workloads."""
+
+    def __init__(self) -> None:
+        self._workload_lock = threading.Lock()
+        self._active_workload: str | None = None  # e.g., "inference" or "training"
+
+    def get_system_stats(self) -> Dict[str, Any]:
+        vm = psutil.virtual_memory()
+        disk = psutil.disk_usage(str(settings.BASE_DIR))
+        swap = psutil.swap_memory()
+        return {
+            "ram_total_gb": round(vm.total / (1024 ** 3), 2),
+            "ram_used_gb": round(vm.used / (1024 ** 3), 2),
+            "ram_available_gb": round(vm.available / (1024 ** 3), 2),
+            "ram_percent": round(vm.percent, 1),
+            "swap_used_gb": round(swap.used / (1024 ** 3), 2),
+            "disk_total_gb": round(disk.total / (1024 ** 3), 2),
+            "disk_free_gb": round(disk.free / (1024 ** 3), 2),
+            "disk_percent": round(disk.percent, 1),
+            "cpu_percent": psutil.cpu_percent(interval=0.1),
+            "active_workload": self._active_workload,
+            "memory_pressure": self._memory_pressure_level(vm.percent),
+            "timestamp": time.time(),
+        }
+
+    @staticmethod
+    def _memory_pressure_level(ram_percent: float) -> str:
+        if ram_percent >= settings.RAM_CRITICAL_PERCENT:
+            return "critical"
+        if ram_percent >= settings.RAM_WARNING_PERCENT:
+            return "warning"
+        return "normal"
+
+    def check_can_run(self, required_free_gb: float = 1.5) -> tuple[bool, str]:
+        stats = self.get_system_stats()
+        if stats["disk_free_gb"] < settings.MIN_FREE_DISK_GB:
+            return False, f"Low SSD space on 512 GB drive: {stats['disk_free_gb']} GB free (min {settings.MIN_FREE_DISK_GB} GB)."
+        if stats["swap_used_gb"] >= settings.MAX_SWAP_GB:
+            return False, f"High swap usage: {stats['swap_used_gb']} GB (cap {settings.MAX_SWAP_GB} GB). Unload active models."
+        if stats["ram_percent"] >= settings.RAM_CRITICAL_PERCENT:
+            return False, f"Critical RAM usage: {stats['ram_percent']}%. Unload active models before continuing."
+        if stats["ram_available_gb"] < required_free_gb:
+            return False, f"Only {stats['ram_available_gb']} GB RAM available; {required_free_gb} GB needed."
+        return True, "OK"
+
+    def acquire_workload(self, name: str) -> tuple[bool, str]:
+        if not self._workload_lock.acquire(blocking=False):
+            return False, f"Busy with active workload: {self._active_workload}"
+        self._active_workload = name
+        return True, "Acquired"
+
+    def release_workload(self) -> None:
+        self._active_workload = None
+        if self._workload_lock.locked():
+            self._workload_lock.release()
+
+
+resource_manager = ResourceManager()
+
+
+=== FILE: scripts/launch.sh ===
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+export VBI_OFFLINE_MODE=true
+export VBI_ALLOW_EXTERNAL_NETWORK=false
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
+export ANONYMIZED_TELEMETRY=False
+export CHROMA_TELEMETRY=False
+export OLLAMA_FLASH_ATTENTION=1
+export OLLAMA_KV_CACHE_TYPE=q8_0
+export OLLAMA_KEEP_ALIVE=5m
+
+# Ensure Ollama is running locally
+if ! curl -s http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+  echo "Starting local Ollama daemon..."
+  ollama serve >/tmp/vbi_ollama.log 2>&1 &
+  sleep 2
+fi
+
+# Verify SQLite integrity before launch
+if [ -f "database/vbi.db" ]; then
+  .venv/bin/python -c "import sqlite3; c=sqlite3.connect('database/vbi.db'); assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'"
+fi
+
+echo "Starting V Business Intelligence on http://127.0.0.1:8000 (Offline Mode)..."
+exec .venv/bin/uvicorn app.server:app --host 127.0.0.1 --port 8000

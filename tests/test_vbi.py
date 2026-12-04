@@ -252,12 +252,13 @@ def test_airllm_compatibility_and_ollama_fallback(tmp_path: Path):
     assert ok_remote is False
     assert "offline" in reason_remote.lower()
 
-    # 5. Router lists Ollama as default & falls back gracefully from AirLLM to Ollama
+    # 5. Router lists Ollama (resident) as default and falls back from AirLLM
     router = InferenceRouter(airllm=missing_adapter)
     backends = router.list_backends()
     assert backends["default"] == "ollama"
+    assert backends["airllm"]["optional"] is True
 
-    res = router.generate(prompt="Say OK in one word.", backend="airllm", model=str(qwen_dir))
+    res = router.generate(prompt="Say OK in one word.", backend="airllm", model=str(qwen_dir), fallback_to_ollama=True)
     assert res["backend"] == "ollama"
     assert res["fallback_used"] is True
     assert "unavailable" in res["fallback_reason"].lower()
@@ -267,3 +268,106 @@ def test_airllm_compatibility_and_ollama_fallback(tmp_path: Path):
     r = client.get("/api/backends")
     assert r.status_code == 200
     assert r.json()["default"] == "ollama"
+
+
+def test_cookbook_switch_and_local_council(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.server import app
+    from core.resource_manager import resource_manager
+    from inference.engine_router import inference_router
+    from inference.ollama_client import ollama_client
+    from tools_hub.mcp_client import list_local_mcp_servers
+
+    client = TestClient(app)
+
+    # 1. Hardware Cookbook endpoint
+    r_cb = client.get("/api/models/cookbook")
+    assert r_cb.status_code == 200
+    cb_data = r_cb.json()
+    assert cb_data["ram_budget_gb"] == 12.0
+    assert any(m["model"] == "qwen3:14b" and m["fits_12gb_budget"] for m in cb_data["models"])
+
+    # 2. Model switch unloads cleanly & saves active_model
+    monkeypatch.setattr(ollama_client, "unload_all_models", lambda: None)
+    r_sw = client.post("/api/models/switch", json={"model": "qwen3:14b", "backend": "ollama"})
+    assert r_sw.status_code == 200
+    assert r_sw.json()["active_model"] == "qwen3:14b"
+
+    # 3. Local Council runs 3 sequential stages & releases lock
+    calls = []
+    monkeypatch.setattr(resource_manager, "check_can_run", lambda *a, **kw: (True, "OK"))
+
+    def fake_generate(prompt: str, backend: str = "ollama", model=None, **kwargs):
+        calls.append(kwargs.get("temperature"))
+        if len(calls) == 1:
+            return {"response": "Proposer thesis", "backend": "ollama", "model": "qwen3:14b", "tokens_per_sec": 24.5}
+        if len(calls) == 2:
+            return {"response": "Critic risks", "backend": "ollama", "model": "qwen3:14b", "tokens_per_sec": 25.0}
+        return {
+            "response": '{"verdict": "Proceed with pilot", "confidence": "high", "key_strengths": ["Low CAC"], "critical_fixes": ["Validate B2B"], "next_actions": ["Run 10 interviews"]}',
+            "backend": "ollama",
+            "model": "qwen3:14b",
+            "tokens_per_sec": 24.0,
+        }
+
+    monkeypatch.setattr(inference_router, "generate", fake_generate)
+    r_council = client.post("/api/council/run", json={"topic": "Launch offline B2B BI agent for SMEs", "use_rag": False})
+    assert r_council.status_code == 200
+    cdata = r_council.json()
+    assert len(calls) == 3
+    assert cdata["proposer"]["content"] == "Proposer thesis"
+    assert cdata["critic"]["content"] == "Critic risks"
+    assert cdata["judge"]["structured"]["verdict"] == "Proceed with pilot"
+    assert resource_manager._active_workload is None
+
+    # 4. powerpoint-mcp-only exposure
+    mcp_names = [s["name"] for s in list_local_mcp_servers()]
+    assert mcp_names == ["powerpoint-mcp"]
+
+
+def test_hermes_router_calc_tool_and_nec_simulators(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.server import app
+    from inference.engine_router import inference_router
+    from inference.mlx_client import mlx_client
+
+    client = TestClient(app)
+
+    # 1. Deterministic Python calculator tool
+    r_list = client.get("/api/tools/calc")
+    assert r_list.status_code == 200
+    assert len(r_list.json()["tools"]) >= 12
+
+    r_calc = client.post("/api/tools/calc", json={"formula_id": "ltv_cac", "params": {"ltv": 30000, "cac": 6000}})
+    assert r_calc.status_code == 200
+    assert r_calc.json()["value"] == 5.0
+    assert r_calc.json()["formatted"] == "5.00x"
+
+    # 2. Hermes 5-skill router routes calc deterministically without LLM
+    r_route = client.post("/api/hermes/route", json={"query": "Calculate LTV:CAC for ltv 30000 cac 6000", "params": {"ltv": 30000, "cac": 6000}})
+    assert r_route.status_code == 200
+    assert r_route.json()["route"]["skill"] == "calc"
+    assert r_route.json()["result"]["value"] == 5.0
+
+    # 3. NEC Simulator & Rubric Grader (mocked LLM)
+    monkeypatch.setattr(
+        inference_router,
+        "generate",
+        lambda *a, **kw: {
+            "response": '{"overall_score": 88, "pillar_scores": {"impact": 90}, "missing_evidence": [], "unverified_numbers": [], "priority_fixes": ["Add geo-tagged link"]}',
+            "backend": "ollama",
+            "model": "vbi-nec-coach:latest",
+            "tokens_per_sec": 22.0,
+        },
+    )
+    r_sim = client.post("/api/nec/simulator", json={"mode": "expo_qa", "topic": "EV 2W swap", "user_answer": "60s pitch"})
+    assert r_sim.status_code == 200
+    assert r_sim.json()["mode"] == "expo_qa"
+
+    r_grade = client.post("/api/nec/grade-submission", json={"submission_text": "We ran 12 events with 600 students.", "track": "advanced"})
+    assert r_grade.status_code == 200
+    assert r_grade.json()["evaluation"]["overall_score"] == 88
+
+    # 4. Fused MLX LoRA model is auto-discovered locally
+    mlx_names = [m["name"] for m in mlx_client.list_local_models()]
+    assert "vbi-nec-coach-1.5b-4bit" in mlx_names

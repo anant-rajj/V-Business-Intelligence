@@ -12,13 +12,15 @@ from docx.shared import Inches, Pt, RGBColor as DocxRGB
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN
+from pptx.oxml import parse_xml
+from pptx.oxml.ns import nsdecls
 from pptx.util import Inches as PptInches, Pt as PptPt
 
 from core.config import settings
 from core.database import db
 
 
-# Palettes: Executive Dark-Slate & Editorial Light (McKinsey/Sequoia style)
+# Palettes: 4 Curated Executive Themes (60-30-10 Rule)
 NAVY = RGBColor(15, 23, 42)
 SLATE = RGBColor(30, 41, 59)
 EMERALD = RGBColor(16, 185, 129)
@@ -26,11 +28,74 @@ GOLD = RGBColor(245, 158, 11)
 WHITE = RGBColor(248, 250, 252)
 MUTED = RGBColor(148, 163, 184)
 
-ED_BG = RGBColor(250, 250, 250)       # #FAFAFA crisp off-white
-ED_TEXT = RGBColor(17, 24, 39)       # #111827 deep charcoal
-ED_ACCENT = RGBColor(4, 120, 87)     # #047857 muted emerald
-ED_DIVIDER = RGBColor(229, 231, 235) # #E5E7EB 0.75pt hairline
-ED_MUTED = RGBColor(100, 116, 139)   # #64748B slate gray
+THEMES: Dict[str, Dict[str, Any]] = {
+    "editorial_light": {
+        "light": True,
+        "bg": RGBColor(250, 250, 250),
+        "fg": RGBColor(17, 24, 39),
+        "sub": RGBColor(100, 116, 139),
+        "accent": RGBColor(4, 120, 87),
+        "divider": RGBColor(229, 231, 235),
+        "tbl_hdr_bg": NAVY,
+        "tbl_hdr_fg": WHITE,
+        "tbl_row_bg": RGBColor(241, 245, 249),
+        "bar_hex": "#0F172A",
+        "bg_hex": "#FAFAFA",
+        "ax_hex": "#FFFFFF",
+        "fg_hex": "#111827",
+    },
+    "sequoia_ivory": {
+        "light": True,
+        "bg": RGBColor(251, 249, 245),
+        "fg": RGBColor(28, 25, 23),
+        "sub": RGBColor(120, 113, 108),
+        "accent": RGBColor(15, 118, 110),
+        "divider": RGBColor(231, 229, 228),
+        "tbl_hdr_bg": RGBColor(28, 25, 23),
+        "tbl_hdr_fg": RGBColor(251, 249, 245),
+        "tbl_row_bg": RGBColor(245, 245, 244),
+        "bar_hex": "#0F766E",
+        "bg_hex": "#FBF9F5",
+        "ax_hex": "#FFFFFF",
+        "fg_hex": "#1C1917",
+    },
+    "mckinsey_navy": {
+        "light": True,
+        "bg": RGBColor(255, 255, 255),
+        "fg": RGBColor(15, 23, 42),
+        "sub": RGBColor(71, 85, 105),
+        "accent": RGBColor(29, 78, 216),
+        "divider": RGBColor(203, 213, 225),
+        "tbl_hdr_bg": NAVY,
+        "tbl_hdr_fg": WHITE,
+        "tbl_row_bg": RGBColor(241, 245, 249),
+        "bar_hex": "#1D4ED8",
+        "bg_hex": "#FFFFFF",
+        "ax_hex": "#FFFFFF",
+        "fg_hex": "#0F172A",
+    },
+    "dark_slate": {
+        "light": False,
+        "bg": NAVY,
+        "fg": WHITE,
+        "sub": MUTED,
+        "accent": EMERALD,
+        "divider": EMERALD,
+        "tbl_hdr_bg": EMERALD,
+        "tbl_hdr_fg": NAVY,
+        "tbl_row_bg": SLATE,
+        "bar_hex": "#10B981",
+        "bg_hex": "#0F172A",
+        "ax_hex": "#1E293B",
+        "fg_hex": "#F8FAFC",
+    },
+}
+
+ED_BG = THEMES["editorial_light"]["bg"]
+ED_TEXT = THEMES["editorial_light"]["fg"]
+ED_ACCENT = THEMES["editorial_light"]["accent"]
+ED_DIVIDER = THEMES["editorial_light"]["divider"]
+ED_MUTED = THEMES["editorial_light"]["sub"]
 
 
 def _find_soffice() -> Optional[str]:
@@ -51,16 +116,89 @@ def _set_slide_bg(slide, color: RGBColor) -> None:
     fill.fore_color.rgb = color
 
 
-def _generate_chart_image(chart_data: Dict[str, Any], out_img: Path, light_theme: bool = False) -> Path:
+def _apply_slide_transition(slide, transition: str = "none") -> None:
+    """Apply clean OOXML slide transition (fade/push/wipe); never sets auto-advance."""
+    t = (transition or "none").lower().strip()
+    if t not in ("fade", "push", "wipe"):
+        return
+    tag = {"fade": "<p:fade/>", "push": '<p:push dir="l"/>', "wipe": '<p:wipe dir="r"/>'}[t]
+    xml = f'<p:transition {nsdecls("p")} spd="med">{tag}</p:transition>'
+    # Remove any existing transition element before appending
+    for existing in slide._element.findall("{http://schemas.openxmlformats.org/presentationml/2006/main}transition"):
+        slide._element.remove(existing)
+    slide._element.append(parse_xml(xml))
+
+
+def _apply_click_entrance_animation(slide, shape_id: int) -> None:
+    """Attach a clean 0.35s on-click Fade entrance (<p:timing>) to a target shape."""
+    timing_xml = f'''
+    <p:timing {nsdecls("p")}>
+      <p:tnLst>
+        <p:par>
+          <p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot">
+            <p:childTnLst>
+              <p:seq concurrent="1" nextAc="seek">
+                <p:cTn id="2" dur="indefinite" nodeType="mainSeq">
+                  <p:childTnLst>
+                    <p:par>
+                      <p:cTn id="3" fill="hold">
+                        <p:stCondLst><p:cond delay="indefinite"/></p:stCondLst>
+                        <p:childTnLst>
+                          <p:par>
+                            <p:cTn id="4" fill="hold">
+                              <p:stCondLst><p:cond delay="0"/></p:stCondLst>
+                              <p:childTnLst>
+                                <p:par>
+                                  <p:cTn id="5" presetID="10" presetClass="entr" presetSubtype="0" fill="hold" nodeType="clickEffect">
+                                    <p:stCondLst><p:cond delay="0"/></p:stCondLst>
+                                    <p:childTnLst>
+                                      <p:set>
+                                        <p:cBhvr>
+                                          <p:cTn id="6" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>
+                                          <p:tgtEl><p:spTgt spid="{shape_id}"/></p:tgtEl>
+                                          <p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst>
+                                        </p:cBhvr>
+                                        <p:to><p:strVal val="visible"/></p:to>
+                                      </p:set>
+                                      <p:animEffect transition="in" filter="fade">
+                                        <p:cBhvr>
+                                          <p:cTn id="7" dur="350"/>
+                                          <p:tgtEl><p:spTgt spid="{shape_id}"/></p:tgtEl>
+                                        </p:cBhvr>
+                                      </p:animEffect>
+                                    </p:childTnLst>
+                                  </p:cTn>
+                                </p:par>
+                              </p:childTnLst>
+                            </p:cTn>
+                          </p:par>
+                        </p:childTnLst>
+                      </p:cTn>
+                    </p:par>
+                  </p:childTnLst>
+                </p:cTn>
+              </p:seq>
+            </p:childTnLst>
+          </p:cTn>
+        </p:par>
+      </p:tnLst>
+    </p:timing>'''
+    for existing in slide._element.findall("{http://schemas.openxmlformats.org/presentationml/2006/main}timing"):
+        slide._element.remove(existing)
+    slide._element.append(parse_xml(timing_xml))
+
+
+def _generate_chart_image(chart_data: Dict[str, Any], out_img: Path, light_theme: bool = False, palette: Optional[Dict[str, Any]] = None) -> Path:
     labels = chart_data.get("labels", ["Q1", "Q2", "Q3", "Q4"])
     values = chart_data.get("values", [100, 180, 290, 450])
     title = chart_data.get("title", "Projected Growth")
 
     fig, ax = plt.subplots(figsize=(6.5, 3.6), dpi=160)
-    bg_hex = "#FAFAFA" if light_theme else "#0F172A"
-    ax_hex = "#FFFFFF" if light_theme else "#1E293B"
-    fg_hex = "#111827" if light_theme else "#F8FAFC"
-    bar_hex = "#0F172A" if light_theme else "#10B981"
+    pal = palette or (THEMES["editorial_light"] if light_theme else THEMES["dark_slate"])
+    bg_hex = pal["bg_hex"]
+    ax_hex = pal["ax_hex"]
+    fg_hex = pal["fg_hex"]
+    bar_hex = pal["bar_hex"]
     fig.patch.set_facecolor(bg_hex)
     ax.set_facecolor(ax_hex)
     bars = ax.bar(labels, values, color=bar_hex, width=0.52)
@@ -122,15 +260,16 @@ def create_pptx(
     safe = (filename or f"{deck_type}_{uuid.uuid4().hex[:6]}").rstrip(".pptx")
     out_path = settings.OUTPUTS_DIR / f"{safe}.pptx"
 
-    light = theme == "editorial_light"
-    bg_col = ED_BG if light else NAVY
-    fg_col = ED_TEXT if light else WHITE
-    sub_col = ED_MUTED if light else MUTED
-    acc_col = ED_ACCENT if light else EMERALD
-    div_col = ED_DIVIDER if light else EMERALD
-    tbl_hdr_bg = NAVY if light else EMERALD
-    tbl_hdr_fg = WHITE if light else NAVY
-    tbl_row_bg = RGBColor(241, 245, 249) if light else SLATE
+    pal = THEMES.get(theme, THEMES["editorial_light"])
+    light = pal["light"]
+    bg_col = pal["bg"]
+    fg_col = pal["fg"]
+    sub_col = pal["sub"]
+    acc_col = pal["accent"]
+    div_col = pal["divider"]
+    tbl_hdr_bg = pal["tbl_hdr_bg"]
+    tbl_hdr_fg = pal["tbl_hdr_fg"]
+    tbl_row_bg = pal["tbl_row_bg"]
 
     prs = Presentation()
     prs.slide_width = PptInches(13.333)
@@ -226,9 +365,38 @@ def create_pptx(
                 bp.space_after = PptPt(12)
 
             chart_img = settings.OUTPUTS_DIR / f"_tmp_chart_{uuid.uuid4().hex[:6]}.png"
-            _generate_chart_image(chart_data, chart_img, light_theme=light)
+            _generate_chart_image(chart_data, chart_img, light_theme=light, palette=pal)
             slide.shapes.add_picture(str(chart_img), PptInches(6.5), PptInches(1.65), width=PptInches(6.0))
             chart_img.unlink(missing_ok=True)
+        elif layout_hint == "hero_metric" and spec.get("metric"):
+            # Oversized KPI callout on left, supporting bullets on right
+            kpi_tb = slide.shapes.add_textbox(PptInches(0.8), PptInches(1.9), PptInches(4.3), PptInches(3.6))
+            ktf = kpi_tb.text_frame
+            ktf.word_wrap = True
+            kp = ktf.paragraphs[0]
+            kp.text = str(spec["metric"])
+            kp.font.name = "Helvetica Neue"
+            kp.font.size = PptPt(44)
+            kp.font.bold = True
+            kp.font.color.rgb = acc_col
+            if spec.get("metric_label"):
+                lp = ktf.add_paragraph()
+                lp.text = str(spec["metric_label"])
+                lp.font.name = "Helvetica Neue"
+                lp.font.size = PptPt(14)
+                lp.font.color.rgb = sub_col
+                lp.space_before = PptPt(8)
+
+            body_tb = slide.shapes.add_textbox(PptInches(5.4), PptInches(1.7), PptInches(7.0), PptInches(4.8))
+            btf = body_tb.text_frame
+            btf.word_wrap = True
+            for b_i, b_text in enumerate(bullets[:5]):
+                bp = btf.paragraphs[0] if b_i == 0 else btf.add_paragraph()
+                bp.text = f"—  {b_text}"
+                bp.font.name = "Helvetica Neue"
+                bp.font.size = PptPt(16)
+                bp.font.color.rgb = fg_col
+                bp.space_after = PptPt(14)
         elif layout_hint == "two_col" and len(bullets) >= 2:
             mid = (len(bullets) + 1) // 2
             for col_idx, chunk in enumerate((bullets[:mid], bullets[mid:])):
@@ -254,6 +422,35 @@ def create_pptx(
                 bp.font.size = PptPt(17)
                 bp.font.color.rgb = fg_col
                 bp.space_after = PptPt(14)
+
+        # Speaker notes if provided
+        if spec.get("notes"):
+            slide.notes_slide.notes_text_frame.text = str(spec["notes"])
+
+        # Bottom takeaway banner + source footer
+        if spec.get("takeaway"):
+            tk_tb = slide.shapes.add_textbox(PptInches(0.8), PptInches(6.45), PptInches(10.8), PptInches(0.45))
+            tk_tf = tk_tb.text_frame
+            tk_tf.word_wrap = True
+            tk_p = tk_tf.paragraphs[0]
+            tk_p.text = f"Takeaway: {str(spec['takeaway'])}"
+            tk_p.font.name = "Helvetica Neue"
+            tk_p.font.size = PptPt(12)
+            tk_p.font.bold = True
+            tk_p.font.color.rgb = acc_col
+
+        if spec.get("source"):
+            src_tb = slide.shapes.add_textbox(PptInches(0.8), PptInches(6.95), PptInches(10.5), PptInches(0.4))
+            src_p = src_tb.text_frame.paragraphs[0]
+            src_p.text = f"Source: {str(spec['source'])}"
+            src_p.font.name = "Helvetica Neue"
+            src_p.font.size = PptPt(10)
+            src_p.font.color.rgb = sub_col
+
+        # Executive transition & optional click entrance animation (default static for numbers/tables)
+        _apply_slide_transition(slide, spec.get("transition", "fade" if idx == 2 else "none"))
+        if spec.get("animate_bullets") and not table_data and len(slide.shapes) >= 4:
+            _apply_click_entrance_animation(slide, slide.shapes[3].shape_id)
 
         # Slide number
         num_tb = slide.shapes.add_textbox(PptInches(12.1), PptInches(6.95), PptInches(0.8), PptInches(0.4))
