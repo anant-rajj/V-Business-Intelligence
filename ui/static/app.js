@@ -42,8 +42,15 @@ async function refreshStatus() {
     document.getElementById("sidebarModel").textContent = `Engine: ${s.active_model}`;
     const topOllama = document.getElementById("topOllama");
     if (topOllama) topOllama.textContent = s.airllm_ready ? "AirLLM: Ready (MLX)" : "AirLLM: Setup Needed";
-    const topRam = document.getElementById("topRam");
-    if (topRam) topRam.textContent = `RAM: ${s.system.ram_percent}%`;
+    const hudRam = document.getElementById("hudRamLabel");
+    if (hudRam) hudRam.textContent = `${s.system.ram_used_gb} / ${s.system.ram_total_gb} GB`;
+    const hudBackend = document.getElementById("hudBackendSelect");
+    if (hudBackend && s.active_backend) hudBackend.value = s.active_backend;
+    const hudModel = document.getElementById("hudModelSelect");
+    if (hudModel) {
+      const installed = s.installed_models.length ? s.installed_models : [s.active_model];
+      hudModel.innerHTML = installed.map((m) => `<option value="${escapeHtml(m)}" ${m === s.active_model ? "selected" : ""}>${escapeHtml(m)}</option>`).join("");
+    }
     const topVault = document.getElementById("topVault");
     if (topVault) topVault.textContent = `Vault: ${s.knowledge.total_documents} docs`;
 
@@ -292,14 +299,17 @@ async function sendAskV() {
   box.scrollTop = box.scrollHeight;
 
   try {
-    const airllmPath = document.getElementById("askAirllmPath").value.trim();
+    const airllmPath = (document.getElementById("askAirllmPath")?.value || "").trim();
+    const selectedBackend = document.getElementById("hudBackendSelect")?.value || "ollama";
+    const selectedModel = document.getElementById("hudModelSelect")?.value || null;
     const payload = {
       message: msg,
       conversation_id: currentConvId,
-      backend: "airllm",
+      backend: selectedBackend,
       use_rag: document.getElementById("askUseRag").checked,
     };
-    if (airllmPath) payload.model = airllmPath;
+    if (selectedBackend === "airllm" && airllmPath) payload.model = airllmPath;
+    else if (selectedModel) payload.model = selectedModel;
     const res = await api("/api/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -307,7 +317,9 @@ async function sendAskV() {
     });
     currentConvId = res.conversation_id;
     const cites = res.citations.length ? `\n\nSources: ${res.citations.map((c) => `${c.filename} (p.${c.page_number})`).join(", ")}` : "";
-    thinking.textContent = `${res.reply}${cites}\n\n[${res.backend || "airllm"} • ${res.model} • ${res.tokens_per_sec} tok/s]`;
+    thinking.textContent = `${res.reply}${cites}\n\n[${res.backend || selectedBackend} • ${res.model} • ${res.tokens_per_sec} tok/s]`;
+    const perf = document.getElementById("hudPerfPill");
+    if (perf && res.tokens_per_sec) perf.textContent = `⚡ ${res.tokens_per_sec} tok/s • ${Math.round(res.duration_ms || 0)} ms`;
   } catch (e) {
     thinking.textContent = `Error: ${e.message}`;
   }
@@ -724,5 +736,43 @@ async function runNecBattlePack() {
     if (typeof loadRecentFiles === "function") loadRecentFiles();
   } catch (e) {
     if (out) out.innerHTML = `Error: ${e.message}`;
+  }
+}
+
+async function onHudBackendOrModelChange() {
+  const backend = document.getElementById("hudBackendSelect")?.value || "ollama";
+  const model = document.getElementById("hudModelSelect")?.value || "";
+  const airllmInput = document.getElementById("askAirllmPath");
+  if (airllmInput) {
+    airllmInput.classList.toggle("hidden", backend !== "airllm");
+  }
+  if (model) {
+    try {
+      await api("/api/models/switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ backend, model }),
+      });
+    } catch (e) {
+      console.error("Model switch error:", e);
+    }
+  }
+}
+
+async function loadModelsCookbook() {
+  const bar = document.getElementById("cookbookBudgetBar");
+  const wrap = document.getElementById("cookbookTableWrap");
+  try {
+    const c = await api("/api/models/cookbook");
+    if (bar) {
+      bar.textContent = `System RAM: ${c.system.ram_used_gb} / ${c.system.ram_total_gb} GB (${c.system.ram_percent}%) | Safe Model Budget: ${c.ram_budget_gb} GB | Active: ${c.active_model}`;
+    }
+    if (wrap && Array.isArray(c.cookbook)) {
+      wrap.innerHTML = `<table><thead><tr><th>Model</th><th>Role</th><th>Est. RAM</th><th>Status</th></tr></thead><tbody>` +
+        c.cookbook.map((m) => `<tr><td>${escapeHtml(m.model || m.name || "")}</td><td>${escapeHtml(m.role || m.use_case || "")}</td><td>${escapeHtml(String(m.ram_gb || m.size_gb || "--"))} GB</td><td>${m.installed ? "Installed" : "Available"}</td></tr>`).join("") +
+        `</tbody></table>`;
+    }
+  } catch (e) {
+    if (bar) bar.textContent = `Cookbook error: ${e.message}`;
   }
 }
