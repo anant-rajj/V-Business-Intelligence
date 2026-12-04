@@ -15,6 +15,14 @@ from inference.ollama_client import ollama_client
 DEFAULT_MLX_BASE_MODEL = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
 
 
+def _resolve_base_model(base_model: str) -> str:
+    """Prefer the local copy under models/mlx/ when running fully offline."""
+    local = settings.MLX_MODELS_DIR / base_model.split("/")[-1]
+    if "/" in base_model and local.is_dir():
+        return str(local)
+    return base_model
+
+
 def prepare_instruction_dataset(
     raw_records: List[Dict[str, str]],
     dataset_name: str = "business_instruct",
@@ -99,6 +107,8 @@ def run_lora_training(
     ds_dir = settings.DATASETS_DIR / dataset_name
     if not (ds_dir / "train.jsonl").exists():
         raise FileNotFoundError(f"Dataset '{dataset_name}' not prepared in {ds_dir}")
+
+    base_model = _resolve_base_model(base_model)
 
     acquired, msg = resource_manager.acquire_workload("mlx_training")
     if not acquired:

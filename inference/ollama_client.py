@@ -117,6 +117,8 @@ class OllamaClient:
         temperature: float = 0.3,
         json_mode: bool = False,
         think: bool = False,
+        max_tokens: Optional[int] = None,
+        **_ignored: Any,
     ) -> Dict[str, Any]:
         acq_ok, acq_msg = resource_manager.acquire_workload("inference")
         if not acq_ok:
@@ -139,6 +141,7 @@ class OllamaClient:
                 "options": {
                     "num_ctx": ctx,
                     "temperature": temperature,
+                    **({"num_predict": max_tokens} if max_tokens else {}),
                 },
             }
             if system:
@@ -251,6 +254,8 @@ class OllamaClient:
         num_ctx: Optional[int] = None,
         temperature: float = 0.3,
         think: bool = False,
+        max_tokens: Optional[int] = None,
+        **_ignored: Any,
     ) -> Dict[str, Any]:
         acq_ok, acq_msg = resource_manager.acquire_workload("inference")
         if not acq_ok:
@@ -273,6 +278,7 @@ class OllamaClient:
                 "options": {
                     "num_ctx": ctx,
                     "temperature": temperature,
+                    **({"num_predict": max_tokens} if max_tokens else {}),
                 },
             }
             try:
