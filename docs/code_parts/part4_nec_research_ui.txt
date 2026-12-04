@@ -1,0 +1,2000 @@
+=== FILE: nec/engine.py ===
+import json
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.config import settings
+from core.database import db
+from finance.engine import FinancialInputs, compute_financial_model, export_financial_workbook
+from inference.ollama_client import ollama_client
+from presentations.generator import create_pptx, export_to_pdf
+from retrieval.engine import retrieval_engine
+
+
+CASES_PATH = Path(__file__).resolve().parent / "cases.json"
+
+
+def load_practice_cases() -> List[Dict[str, Any]]:
+    if not CASES_PATH.exists():
+        return []
+    return json.loads(CASES_PATH.read_text(encoding="utf-8"))
+
+
+def get_case_by_id(case_id: str) -> Optional[Dict[str, Any]]:
+    for c in load_practice_cases():
+        if c["id"] == case_id:
+            return c
+    return None
+
+
+def solve_nec_challenge(
+    prompt_text: str,
+    mode: str = "case_solver",
+    case_id: Optional[str] = None,
+    case_title: Optional[str] = None,
+    duration_minutes: int = 30,
+    model: Optional[str] = None,
+    generate_exports: bool = True,
+) -> Dict[str, Any]:
+    """Solve an NEC-style challenge and generate full strategy + PPTX + XLSX + PDF."""
+    selected_case = get_case_by_id(case_id) if case_id else None
+    effective_prompt = selected_case["prompt"] if selected_case else prompt_text
+    effective_title = case_title or (selected_case["title"] if selected_case else "NEC Custom Challenge")
+
+    # Retrieve relevant local business & NEC knowledge
+    hits = retrieval_engine.search(f"{mode} {effective_title} {effective_prompt}", top_k=5)
+    local_context = "\n\n".join(f"[{h['filename']}, p.{h['page_number']}]\n{h['text']}" for h in hits)
+
+    system_prompt = (
+        "You are V Business Intelligence NEC Battle Mode Strategist (IIT Bombay NEC preparation). "
+        "You operate 100% OFFLINE using local knowledge only. Never invent official IIT Bombay NEC rules or judging criteria. "
+        "Return a valid JSON object with these exact keys:\n"
+        "problem_analysis (string),\n"
+        "proposed_solution (string),\n"
+        "execution_plan (list of strings),\n"
+        "budget_items (list of objects with 'item' and 'cost_inr'),\n"
+        "team_structure (list of strings),\n"
+        "marketing_plan (list of strings),\n"
+        "timeline (list of strings),\n"
+        "kpis (list of strings),\n"
+        "risk_analysis (list of strings)."
+    )
+
+    user_prompt = (
+        f"Mode: {mode}\n"
+        f"Time Limit: {duration_minutes} minutes\n"
+        f"Challenge Title: {effective_title}\n"
+        f"Challenge Brief: {effective_prompt}\n\n"
+        f"Local Knowledge Context:\n{local_context or 'None'}\n\n"
+        "Provide a crisp, competition-winning JSON response."
+    )
+
+    gen = ollama_client.generate(
+        prompt=user_prompt,
+        model=model,
+        system=system_prompt,
+        num_ctx=settings.DEFAULT_NUM_CTX,
+        temperature=0.3,
+        json_mode=True,
+    )
+
+    raw_resp = gen["response"].strip()
+    if "```" in raw_resp:
+        for part in raw_resp.split("```"):
+            c = part.strip()
+            if c.lower().startswith("json"):
+                c = c[4:].strip()
+            if c.startswith("{"):
+                raw_resp = c
+                break
+    s_idx, e_idx = raw_resp.find("{"), raw_resp.rfind("}")
+    if s_idx != -1 and e_idx > s_idx:
+        raw_resp = raw_resp[s_idx : e_idx + 1]
+    try:
+        solution = json.loads(raw_resp)
+    except json.JSONDecodeError:
+        solution = {
+            "_parse_warning": "Model output was not valid JSON; fallback template applied.",
+            "problem_analysis": gen["response"][:800],
+            "proposed_solution": "See problem analysis output.",
+            "execution_plan": ["Phase 1: Validation", "Phase 2: Pilot Launch", "Phase 3: Scale"],
+            "budget_items": [{"item": "Operations & Logistics", "cost_inr": 25000}, {"item": "Marketing", "cost_inr": 15000}],
+            "team_structure": ["Lead Strategist", "Operations & Finance", "Sponsorship & Marketing"],
+            "marketing_plan": ["Campus ambassador rollout", "Digital & alumni outreach"],
+            "timeline": ["Weeks 1-2: Setup", "Weeks 3-6: Execution", "Weeks 7-8: Review"],
+            "kpis": ["Target adoption >= 20%", "Budget variance <= 5%"],
+            "risk_analysis": ["Low turnout -> Partner with clubs & offer incentives"],
+        }
+
+    output_files: List[Dict[str, str]] = []
+    session_id = str(uuid.uuid4())
+    short_id = session_id[:6]
+
+    if generate_exports:
+        # 1. Generate PPTX Presentation
+        budget_rows = [["Budget Item", "Estimated Cost (INR)"]]
+        for b in solution.get("budget_items", [])[:6]:
+            if isinstance(b, dict):
+                budget_rows.append([str(b.get("item", "Item")), str(b.get("cost_inr", 0))])
+
+        slides_spec = [
+            {"title": "1. Problem Analysis", "bullets": [str(solution.get("problem_analysis", ""))[:450]]},
+            {"title": "2. Proposed Solution", "bullets": [str(solution.get("proposed_solution", ""))[:450]]},
+            {"title": "3. Execution Plan & Timeline", "bullets": [str(x) for x in (solution.get("execution_plan", []) + solution.get("timeline", []))[:6]]},
+            {"title": "4. Team & Marketing Strategy", "bullets": [str(x) for x in (solution.get("team_structure", []) + solution.get("marketing_plan", []))[:6]]},
+            {"title": "5. Budget Breakdown", "table": budget_rows if len(budget_rows) > 1 else [["Item", "Cost"], ["Operations", "25000"]]},
+            {"title": "6. KPIs & Risk Mitigation", "bullets": [str(x) for x in (solution.get("kpis", []) + solution.get("risk_analysis", []))[:6]]},
+        ]
+        pptx_res = create_pptx(
+            title=effective_title,
+            subtitle=f"NEC Battle Mode ({mode.replace('_', ' ').title()}) | {duration_minutes}m Sprint",
+            slides_spec=slides_spec,
+            deck_type="nec_submission",
+            filename=f"nec_{short_id}_deck",
+        )
+        output_files.append({"type": "pptx", "filepath": pptx_res["filepath"]})
+
+        # 2. Generate Financial & Budget Workbook (.xlsx)
+        fin_model = compute_financial_model(
+            FinancialInputs(business_name=effective_title[:40], currency="INR", months=12)
+        )
+        xlsx_path = export_financial_workbook(fin_model, filename=f"nec_{short_id}_financials")
+        output_files.append({"type": "xlsx", "filepath": str(xlsx_path)})
+
+        # 3. Export PDF via LibreOffice if available
+        try:
+            pdf_res = export_to_pdf(Path(pptx_res["filepath"]))
+            output_files.append({"type": "pdf", "filepath": pdf_res["filepath"]})
+        except Exception:
+            pass
+
+    db.save_nec_session(
+        session_id=session_id,
+        mode=mode,
+        case_id=case_id,
+        case_title=effective_title,
+        duration_minutes=duration_minutes,
+        solution=solution,
+        output_files=output_files,
+    )
+
+    return {
+        "session_id": session_id,
+        "mode": mode,
+        "case_title": effective_title,
+        "duration_minutes": duration_minutes,
+        "solution": solution,
+        "citations": [{"filename": h["filename"], "page_number": h["page_number"]} for h in hits],
+        "output_files": output_files,
+        "tokens_per_sec": gen["tokens_per_sec"],
+    }
+
+
+=== FILE: nec/workflow.py ===
+import json
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.config import settings
+from core.database import db
+from finance.engine import FinancialInputs, compute_financial_model, export_financial_workbook
+from inference.ollama_client import ollama_client
+from presentations.generator import create_pptx, export_to_pdf
+from retrieval.engine import retrieval_engine
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_json_safe(text: str, fallback: Dict[str, Any]) -> Dict[str, Any]:
+    cleaned = text.strip()
+    if "```" in cleaned:
+        parts = cleaned.split("```")
+        for part in parts:
+            candidate = part.strip()
+            if candidate.lower().startswith("json"):
+                candidate = candidate[4:].strip()
+            if candidate.startswith("{"):
+                cleaned = candidate
+                break
+    # Extract outermost JSON object if surrounded by prose
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        cleaned = cleaned[start : end + 1]
+    try:
+        data = json.loads(cleaned)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    out = dict(fallback)
+    out["_parse_warning"] = "Model output was not valid JSON; fallback template applied."
+    return out
+
+
+def create_workflow(
+    title: str,
+    mode: str,
+    prompt_text: str,
+    finance_inputs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    wf_id = str(uuid.uuid4())
+    now = _now()
+    fin = finance_inputs or FinancialInputs(business_name=title[:40]).__dict__
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO nec_workflows (id, title, mode, prompt_text, current_stage, stages_json, approved_stages_json, finance_inputs_json, slides_json, updated_at, created_at)
+            VALUES (?, ?, ?, ?, 1, '{}', '[]', ?, '[]', ?, ?)
+            """,
+            (wf_id, title, mode, prompt_text, json.dumps(fin), now, now),
+        )
+    return get_workflow(wf_id)
+
+
+def list_workflows(limit: int = 20) -> List[Dict[str, Any]]:
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT id, title, mode, current_stage, approved_stages_json, updated_at FROM nec_workflows ORDER BY updated_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["approved_stages"] = json.loads(d.pop("approved_stages_json", "[]"))
+            out.append(d)
+        return out
+
+
+def get_workflow(workflow_id: str) -> Dict[str, Any]:
+    with db.connect() as conn:
+        row = conn.execute("SELECT * FROM nec_workflows WHERE id = ?", (workflow_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Workflow not found: {workflow_id}")
+        d = dict(row)
+        d["stages"] = json.loads(d.pop("stages_json", "{}"))
+        d["approved_stages"] = json.loads(d.pop("approved_stages_json", "[]"))
+        d["finance_inputs"] = json.loads(d.pop("finance_inputs_json", "{}"))
+        d["slides"] = json.loads(d.pop("slides_json", "[]"))
+        return d
+
+
+def _save_workflow(wf: Dict[str, Any]) -> Dict[str, Any]:
+    with db.connect() as conn:
+        conn.execute(
+            """
+            UPDATE nec_workflows
+            SET current_stage = ?, stages_json = ?, approved_stages_json = ?, finance_inputs_json = ?, slides_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                wf["current_stage"],
+                json.dumps(wf["stages"]),
+                json.dumps(wf["approved_stages"]),
+                json.dumps(wf["finance_inputs"]),
+                json.dumps(wf["slides"]),
+                _now(),
+                wf["id"],
+            ),
+        )
+    return wf
+
+
+def run_stage(workflow_id: str, stage_num: int, model: Optional[str] = None) -> Dict[str, Any]:
+    wf = get_workflow(workflow_id)
+    hits = retrieval_engine.search(f"{wf['mode']} {wf['title']} {wf['prompt_text']}", top_k=5)
+    local_ctx = "\n\n".join(f"[{h['filename']}, p.{h['page_number']}]\n{h['text']}" for h in hits)
+    citations = [{"filename": h["filename"], "page_number": h["page_number"], "score": h["score"]} for h in hits]
+
+    if stage_num == 1:
+        prompt = (
+            f"Challenge: {wf['title']}\nBrief: {wf['prompt_text']}\nLocal Sources:\n{local_ctx}\n\n"
+            "Return JSON with keys: problem_understanding (string), underlying_issue (string), "
+            "stakeholders (list of strings), local_research_insights (list of strings citing [filename, p.X])."
+        )
+        res = ollama_client.generate(prompt=prompt, model=model, json_mode=True, temperature=0.25)
+        data = _parse_json_safe(res["response"], {
+            "problem_understanding": res["response"][:500],
+            "underlying_issue": "Root cause analysis pending review.",
+            "stakeholders": ["Students", "E-Cell Team", "Sponsors", "Faculty"],
+            "local_research_insights": [f"{c['filename']} (p.{c['page_number']})" for c in citations],
+        })
+        data["citations"] = citations
+        wf["stages"]["1"] = data
+
+    elif stage_num == 2:
+        s1 = json.dumps(wf["stages"].get("1", {}))
+        prompt = (
+            f"Challenge: {wf['title']}\nStage 1 Analysis: {s1}\n\n"
+            "Generate 3 distinct solution options, compare feasibility & impact, and select the strongest one. "
+            "Return JSON with keys: solutions (list of {name, summary, feasibility_score_10, impact_score_10}), "
+            "comparison_notes (string), selected_solution (string), selection_rationale (string)."
+        )
+        res = ollama_client.generate(prompt=prompt, model=model, json_mode=True, temperature=0.3)
+        data = _parse_json_safe(res["response"], {
+            "solutions": [
+                {"name": "Option A (Lean Pilot)", "summary": "Low-cost campus pilot", "feasibility_score_10": 9, "impact_score_10": 8},
+                {"name": "Option B (Partner-Led)", "summary": "Co-branded corporate track", "feasibility_score_10": 7, "impact_score_10": 9},
+                {"name": "Option C (Digital-First)", "summary": "Self-serve platform", "feasibility_score_10": 8, "impact_score_10": 7},
+            ],
+            "comparison_notes": res["response"][:400],
+            "selected_solution": "Option A + Partner Hybrid",
+            "selection_rationale": "Balances high feasibility with strong measurable impact.",
+        })
+        wf["stages"]["2"] = data
+
+    elif stage_num == 3:
+        # Compute deterministic financial outcomes via finance/engine.py (never invented by LLM!)
+        fin_inp = FinancialInputs(**{k: v for k, v in wf["finance_inputs"].items() if k in FinancialInputs.__dataclass_fields__})
+        fin_model = compute_financial_model(fin_inp)
+        fin_summary = fin_model["summary"]
+
+        s2 = json.dumps(wf["stages"].get("2", {}))
+        prompt = (
+            f"Challenge: {wf['title']}\nSelected Solution: {s2}\n"
+            f"Deterministic Financial Summary (DO NOT ALTER): {json.dumps(fin_summary)}\n\n"
+            "Return JSON with keys: execution_roadmap (list of strings), budget_items (list of {item, cost_inr}), "
+            "risks (list of {risk, mitigation}), kpis (list of strings)."
+        )
+        res = ollama_client.generate(prompt=prompt, model=model, json_mode=True, temperature=0.25)
+        data = _parse_json_safe(res["response"], {
+            "execution_roadmap": ["Weeks 1-2: Validation & Partnerships", "Weeks 3-6: Pilot Execution", "Weeks 7-12: Scale & Review"],
+            "budget_items": [{"item": "Operations & Logistics", "cost_inr": 25000}, {"item": "Marketing & Outreach", "cost_inr": 15000}],
+            "risks": [{"risk": "Low initial adoption", "mitigation": "Campus ambassador incentives"}],
+            "kpis": ["Active users / attendees", "CAC <= benchmark", "Break-even within target horizon"],
+        })
+        data["financial_outcomes"] = fin_summary
+        data["financial_scenarios"] = fin_model["scenarios"]
+        wf["stages"]["3"] = data
+
+    elif stage_num == 4:
+        # Build editable 11-slide executive deck specification using real finance numbers
+        s1 = wf["stages"].get("1", {})
+        s2 = wf["stages"].get("2", {})
+        s3 = wf["stages"].get("3", {})
+        fin_sum = s3.get("financial_outcomes", {})
+        if not fin_sum:
+            fin_inp = FinancialInputs(**{k: v for k, v in wf["finance_inputs"].items() if k in FinancialInputs.__dataclass_fields__})
+            fin_sum = compute_financial_model(fin_inp)["summary"]
+
+        slides = [
+            {"title": "1. Problem", "bullets": [str(s1.get("problem_understanding", wf["prompt_text"]))[:380], f"Root Cause: {str(s1.get('underlying_issue', ''))[:220]}"]},
+            {"title": "2. Market Opportunity", "bullets": ["Bottom-up beachhead focus before broader expansion", "Grounded in local Knowledge Vault market-sizing frameworks"]},
+            {"title": "3. Target Customer", "bullets": [f"Key Stakeholders: {', '.join(s1.get('stakeholders', ['Target Users'])[:5])}"]},
+            {"title": "4. Proposed Solution", "bullets": [str(s2.get("selected_solution", "Selected Solution"))[:300], str(s2.get("selection_rationale", ""))[:260]]},
+            {"title": "5. Business Model", "bullets": ["Clear value capture aligned with customer willingness to pay", f"Unit Contribution Margin: {fin_sum.get('contribution_margin', '--')} | Gross Margin: {fin_sum.get('gross_margin_pct', '--')}%"]},
+            {"title": "6. Competitive Advantage", "bullets": [str(s2.get("comparison_notes", "Differentiated execution and local partnerships"))[:380]]},
+            {
+                "title": "7. Financial Projections (Verified Engine)",
+                "bullets": [
+                    f"12-Mo Revenue: {fin_sum.get('total_revenue', '--'):,}" if isinstance(fin_sum.get('total_revenue'), (int, float)) else "Revenue: --",
+                    f"Net Profit: {fin_sum.get('total_net_profit', '--'):,}" if isinstance(fin_sum.get('total_net_profit'), (int, float)) else "Net Profit: --",
+                    f"LTV:CAC = {fin_sum.get('ltv_cac_ratio', '--')}x | Payback = {fin_sum.get('payback_months', '--')} mo",
+                    f"Break-Even: {fin_sum.get('breakeven_units_monthly', '--')} units/mo",
+                ],
+                "chart": {
+                    "title": "Scenario Comparison (Total Revenue)",
+                    "labels": ["Worst", "Base", "Best"],
+                    "values": [
+                        s3.get("financial_scenarios", {}).get("Worst", {}).get("total_revenue", 0),
+                        s3.get("financial_scenarios", {}).get("Base", {}).get("total_revenue", fin_sum.get("total_revenue", 0)),
+                        s3.get("financial_scenarios", {}).get("Best", {}).get("total_revenue", 0),
+                    ],
+                },
+            },
+            {"title": "8. Implementation", "bullets": [str(x) for x in s3.get("execution_roadmap", ["Phase 1: Pilot", "Phase 2: Scale"])[:5]]},
+            {"title": "9. Risks", "bullets": [f"{r.get('risk', '')}: {r.get('mitigation', '')}" if isinstance(r, dict) else str(r) for r in s3.get("risks", [])[:5]]},
+            {"title": "10. Impact", "bullets": [str(k) for k in s3.get("kpis", ["Measurable adoption & ROI"])[:5]]},
+            {"title": "11. Closing Pitch", "bullets": [f"{wf['title']} — Ready for execution", "Clear milestones, verified unit economics, and risk-mitigated roadmap."]},
+        ]
+        wf["slides"] = slides
+        wf["stages"]["4"] = {"slides_count": len(slides), "ready_for_review": True}
+    else:
+        raise ValueError("stage_num must be 1, 2, 3, or 4")
+
+    wf["current_stage"] = stage_num
+    return _save_workflow(wf)
+
+
+def update_and_approve_stage(
+    workflow_id: str,
+    stage_num: int,
+    edited_data: Dict[str, Any],
+    approve: bool = True,
+    finance_inputs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    wf = get_workflow(workflow_id)
+    wf["stages"][str(stage_num)] = edited_data
+    if finance_inputs:
+        wf["finance_inputs"] = finance_inputs
+    if approve and stage_num not in wf["approved_stages"]:
+        wf["approved_stages"].append(stage_num)
+        wf["approved_stages"].sort()
+    if approve and stage_num < 4:
+        wf["current_stage"] = stage_num + 1
+    return _save_workflow(wf)
+
+
+def export_workflow_deliverables(
+    workflow_id: str,
+    slides_override: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Explicitly export final PPTX, XLSX, and PDF after user review/approval."""
+    wf = get_workflow(workflow_id)
+    slides = slides_override or wf.get("slides", [])
+    if not slides:
+        wf = run_stage(workflow_id, 4)
+        slides = wf["slides"]
+
+    short = workflow_id[:6]
+    pptx_res = create_pptx(
+        title=wf["title"],
+        subtitle=f"NEC Competition Deck | {wf['mode'].replace('_', ' ').title()}",
+        slides_spec=slides,
+        deck_type="nec_competition_deck",
+        filename=f"nec_wf_{short}_deck",
+    )
+
+    fin_inp = FinancialInputs(**{k: v for k, v in wf["finance_inputs"].items() if k in FinancialInputs.__dataclass_fields__})
+    fin_model = compute_financial_model(fin_inp)
+    xlsx_path = export_financial_workbook(fin_model, filename=f"nec_wf_{short}_financials")
+    pdf_res = export_to_pdf(Path(pptx_res["filepath"]))
+
+    return {
+        "workflow_id": workflow_id,
+        "pptx": pptx_res,
+        "xlsx_path": str(xlsx_path),
+        "pdf": pdf_res,
+    }
+
+
+=== FILE: research/engine.py ===
+import json
+import uuid
+from typing import Any, Dict, List, Optional
+
+from core.config import settings
+from core.database import db
+from inference.ollama_client import ollama_client
+from presentations.generator import create_docx
+from retrieval.engine import retrieval_engine
+
+
+def _decompose_question(question: str, model: Optional[str] = None) -> List[str]:
+    prompt = (
+        "Break down the following business research question into 3 to 4 specific, non-overlapping "
+        "sub-questions that can be answered by searching a business knowledge library. "
+        "Return ONLY a JSON object with key 'sub_questions' containing a list of strings.\n\n"
+        f"Question: {question}"
+    )
+    try:
+        res = ollama_client.generate(prompt=prompt, model=model, temperature=0.2, json_mode=True)
+        parsed = json.loads(res["response"])
+        subs = parsed.get("sub_questions", [])
+        if isinstance(subs, list) and subs:
+            return [str(s) for s in subs[:4]]
+    except Exception:
+        pass
+    return [
+        question,
+        f"Key frameworks, metrics, or unit economics related to: {question}",
+        f"Risks, market constraints, and execution steps for: {question}",
+    ]
+
+
+def run_deep_research(
+    question: str,
+    model: Optional[str] = None,
+    top_k_per_query: int = 4,
+    export_docx: bool = False,
+) -> Dict[str, Any]:
+    """Execute multi-step local research strictly grounded in the Knowledge Vault."""
+    sub_questions = _decompose_question(question, model=model)
+    all_queries = [question] + sub_questions
+
+    seen_chunks: Dict[str, Dict[str, Any]] = {}
+    for q in all_queries:
+        hits = retrieval_engine.search(q, top_k=top_k_per_query)
+        for h in hits:
+            cid = h["chunk_id"]
+            if cid not in seen_chunks or h["score"] > seen_chunks[cid]["score"]:
+                seen_chunks[cid] = h
+
+    evidence = sorted(seen_chunks.values(), key=lambda x: x["score"], reverse=True)[:10]
+
+    if evidence:
+        context_blocks = []
+        for idx, ev in enumerate(evidence, start=1):
+            context_blocks.append(
+                f"[Source {idx}: {ev['filename']} | Page {ev['page_number']} | Score {ev['score']}]\n{ev['text']}"
+            )
+        context_text = "\n\n---\n\n".join(context_blocks)
+    else:
+        context_text = "NO RELEVANT LOCAL SOURCES FOUND IN KNOWLEDGE VAULT."
+
+    system_prompt = (
+        "You are V Business Intelligence Deep Research Analyst operating 100% OFFLINE. "
+        "STRICT RULES:\n"
+        "1. Use ONLY the provided Local Sources. Never claim to have accessed the internet.\n"
+        "2. Cite sources inline as [filename, p.X].\n"
+        "3. Clearly separate 'Verified Facts (from Local Sources)' from 'Strategic Assumptions & Inferences'.\n"
+        "4. Explicitly list 'Knowledge Gaps' where local sources do not cover the question.\n"
+        "5. Never fabricate statistics or official competition rules."
+    )
+
+    synthesis_prompt = (
+        f"Main Research Question: {question}\n\n"
+        f"Sub-Questions Investigated:\n" + "\n".join(f"- {sq}" for sq in sub_questions) + "\n\n"
+        f"Local Evidence Retrieved:\n{context_text}\n\n"
+        "Produce a structured Markdown report with these exact sections:\n"
+        "## 1. Executive Summary\n"
+        "## 2. Verified Facts (from Local Sources)\n"
+        "## 3. Evidence Comparison & Synthesis\n"
+        "## 4. Strategic Assumptions & Inferences\n"
+        "## 5. Knowledge Gaps (Not Found Locally)\n"
+        "## 6. Actionable Recommendations\n"
+        "## 7. Local Source Citations\n"
+    )
+
+    gen = ollama_client.generate(
+        prompt=synthesis_prompt,
+        model=model,
+        system=system_prompt,
+        num_ctx=settings.DEFAULT_NUM_CTX,
+        temperature=0.25,
+    )
+    report_md = gen["response"]
+
+    citations = [
+        {
+            "filename": ev["filename"],
+            "page_number": ev["page_number"],
+            "category": ev["category"],
+            "score": ev["score"],
+            "excerpt": ev["text"][:180],
+        }
+        for ev in evidence
+    ]
+
+    report_id = str(uuid.uuid4())
+    output_path = None
+    settings.OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    md_path = settings.OUTPUTS_DIR / f"research_{report_id[:8]}.md"
+    md_path.write_text(f"# Deep Research Report\n\n**Question:** {question}\n\n{report_md}", encoding="utf-8")
+    output_path = str(md_path)
+
+    if export_docx:
+        docx_res = create_docx(
+            title=f"Research Report: {question[:60]}",
+            sections=[
+                {"heading": "Research Question", "body": question},
+                {"heading": "Sub-Questions", "bullets": sub_questions},
+                {"heading": "Findings & Synthesis", "body": report_md},
+            ],
+            filename=f"research_{report_id[:8]}",
+        )
+        output_path = docx_res["filepath"]
+
+    db.save_research_report(
+        report_id=report_id,
+        question=question,
+        sub_questions=sub_questions,
+        report_md=report_md,
+        citations=citations,
+        output_path=output_path,
+    )
+
+    return {
+        "report_id": report_id,
+        "question": question,
+        "sub_questions": sub_questions,
+        "report_markdown": report_md,
+        "citations": citations,
+        "output_path": output_path,
+        "tokens_per_sec": gen["tokens_per_sec"],
+    }
+
+
+=== FILE: agents/startup_lab.py ===
+import json
+import uuid
+from typing import Any, Dict, List, Optional
+
+from core.config import settings
+from core.database import db
+from inference.ollama_client import ollama_client
+from retrieval.engine import retrieval_engine
+
+
+STARTUP_MODULES: Dict[str, str] = {
+    "ideation": "Generate 3 differentiated startup concepts with problem, target user, unfair advantage, and monetization.",
+    "problem_discovery": "Conduct structured Problem Discovery: pain severity, frequency, current workarounds, and Mom Test interview questions.",
+    "personas": "Build 2-3 detailed Customer Personas (demographics, jobs-to-be-done, pains, gains, willingness to pay, channels).",
+    "validation": "Design a 14-day Customer Validation Plan (hypotheses, sample size, success thresholds, smoke test/concierge MVP).",
+    "mvp": "Define the MVP Scope: core feature(s), what to exclude, tech/ops stack, build timeline, and key learning metrics.",
+    "bmc": "Construct a complete 9-block Business Model Canvas (Segments, Value Prop, Channels, Relationships, Revenue, Key Resources, Activities, Partners, Costs).",
+    "vpc": "Construct a Value Proposition Canvas (Customer Jobs, Pains, Gains vs Products, Pain Relievers, Gain Creators).",
+    "tam_sam_som": "Estimate TAM, SAM, and SOM using both Bottom-Up (preferred) and Top-Down sanity checks, stating all assumptions clearly.",
+    "competitor_analysis": "Perform a Competitor Matrix comparing direct, indirect, and substitute competitors on pricing, features, moat, and gaps.",
+    "swot": "Develop a SWOT & TOWS Action Matrix (Strengths, Weaknesses, Opportunities, Threats + actionable strategic pairings).",
+    "pestle": "Analyze Political, Economic, Social, Technological, Legal, and Environmental (PESTLE) macro factors.",
+    "porters_five_forces": "Evaluate Porter's Five Forces (New Entrants, Buyer Power, Supplier Power, Substitutes, Rivalry) with intensity ratings.",
+    "pricing": "Design a Pricing Strategy (value-based vs tiered, anchor pricing, price sensitivity, and unit margin impact).",
+    "revenue_model": "Design the Revenue Model (streams, billing cadence, expansion levers, and key financial drivers).",
+    "gtm": "Create a 90-day Go-To-Market (GTM) Plan (beachhead segment, acquisition channels, funnel metrics, partnerships).",
+    "funding": "Outline a Funding Strategy (bootstrapping vs Indian grants like SISFS/NIDHI-PRAYAS vs Angel/Seed, use of funds, milestones).",
+    "risk_assessment": "Build a Risk Register (Market, Tech, Regulatory, Operational, Financial risks with likelihood, impact, and mitigation).",
+    "roadmap": "Create a 12-month Startup Execution Roadmap broken into Q1-Q4 milestones, KPIs, and hiring priorities.",
+}
+
+
+def run_startup_lab(
+    startup_name: str,
+    idea_description: str,
+    module_type: str,
+    target_market: str = "India",
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    if module_type not in STARTUP_MODULES:
+        raise ValueError(f"Unknown startup module '{module_type}'. Valid: {list(STARTUP_MODULES.keys())}")
+
+    instruction = STARTUP_MODULES[module_type]
+    hits = retrieval_engine.search(f"{module_type} {idea_description} {target_market}", top_k=4)
+    context = "\n\n".join(f"[{h['filename']}, p.{h['page_number']}]\n{h['text']}" for h in hits)
+
+    system_prompt = (
+        "You are V Business Intelligence Startup Strategist. Provide crisp, realistic, numbers-oriented "
+        "startup analysis tailored to the target market. Cite local Knowledge Vault frameworks when used, "
+        "and clearly label any market estimates as assumptions."
+    )
+    prompt = (
+        f"Startup Name: {startup_name}\n"
+        f"Target Market: {target_market}\n"
+        f"Concept Description: {idea_description}\n\n"
+        f"Task ({module_type.upper()}): {instruction}\n\n"
+        f"Relevant Local Knowledge:\n{context or 'None'}\n\n"
+        "Respond in clean, structured Markdown with tables and bullet points."
+    )
+
+    gen = ollama_client.generate(prompt=prompt, model=model, system=system_prompt, temperature=0.3)
+    project_id = str(uuid.uuid4())
+    settings.OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = settings.OUTPUTS_DIR / f"startup_{module_type}_{project_id[:8]}.md"
+    out_path.write_text(f"# {startup_name} — {module_type.replace('_', ' ').title()}\n\n{gen['response']}", encoding="utf-8")
+
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO startup_projects (id, name, module_type, input_json, result_markdown, output_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+            """,
+            (
+                project_id,
+                startup_name,
+                module_type,
+                json.dumps({"idea": idea_description, "target_market": target_market}),
+                gen["response"],
+                str(out_path),
+            ),
+        )
+
+    return {
+        "project_id": project_id,
+        "startup_name": startup_name,
+        "module_type": module_type,
+        "result_markdown": gen["response"],
+        "output_path": str(out_path),
+        "tokens_per_sec": gen["tokens_per_sec"],
+    }
+
+
+=== FILE: training/lab.py ===
+import json
+import random
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.config import settings
+from core.database import db
+from core.resource_manager import resource_manager
+from inference.ollama_client import ollama_client
+
+
+DEFAULT_MLX_BASE_MODEL = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
+
+
+def prepare_instruction_dataset(
+    raw_records: List[Dict[str, str]],
+    dataset_name: str = "business_instruct",
+    valid_ratio: float = 0.15,
+) -> Dict[str, Any]:
+    """Clean, deduplicate, and split instruction records into MLX-LM chat JSONL format."""
+    ds_dir = settings.DATASETS_DIR / dataset_name
+    ds_dir.mkdir(parents=True, exist_ok=True)
+
+    seen_prompts = set()
+    cleaned: List[Dict[str, Any]] = []
+    for rec in raw_records:
+        instr = (rec.get("instruction") or rec.get("prompt") or "").strip()
+        resp = (rec.get("output") or rec.get("completion") or rec.get("response") or "").strip()
+        if len(instr) < 5 or len(resp) < 5:
+            continue
+        key = instr.lower()
+        if key in seen_prompts:
+            continue
+        seen_prompts.add(key)
+        cleaned.append(
+            {
+                "messages": [
+                    {"role": "system", "content": "You are V Business Intelligence specialist assistant."},
+                    {"role": "user", "content": instr},
+                    {"role": "assistant", "content": resp},
+                ]
+            }
+        )
+
+    if len(cleaned) < 4:
+        raise ValueError("Need at least 4 valid, non-duplicate instruction examples to create train/valid split.")
+
+    random.seed(42)
+    random.shuffle(cleaned)
+    split_idx = max(1, int(len(cleaned) * (1.0 - valid_ratio)))
+    train_data = cleaned[:split_idx]
+    valid_data = cleaned[split_idx:] or cleaned[-1:]
+
+    train_path = ds_dir / "train.jsonl"
+    valid_path = ds_dir / "valid.jsonl"
+    train_path.write_text("\n".join(json.dumps(x) for x in train_data) + "\n", encoding="utf-8")
+    valid_path.write_text("\n".join(json.dumps(x) for x in valid_data) + "\n", encoding="utf-8")
+
+    return {
+        "dataset_name": dataset_name,
+        "dataset_dir": str(ds_dir),
+        "total_cleaned": len(cleaned),
+        "train_count": len(train_data),
+        "valid_count": len(valid_data),
+        "train_path": str(train_path),
+        "valid_path": str(valid_path),
+    }
+
+
+def create_starter_business_dataset() -> Dict[str, Any]:
+    """Create a starter business & NEC instruction dataset in datasets/starter_business/."""
+    samples = [
+        {"instruction": "How do you calculate LTV:CAC ratio for a SaaS startup?", "output": "LTV = (ARPU * Gross Margin %) / Monthly Churn Rate. CAC = Sales & Marketing Spend / New Customers. Divide LTV by CAC; a ratio >= 3:1 is considered healthy."},
+        {"instruction": "What are the 9 blocks of the Business Model Canvas?", "output": "Customer Segments, Value Propositions, Channels, Customer Relationships, Revenue Streams, Key Resources, Key Activities, Key Partnerships, and Cost Structure."},
+        {"instruction": "Explain Bottom-Up TAM/SAM/SOM sizing with an example.", "output": "Bottom-Up sizing multiplies reachable target customers by expected conversion rate and Annual Contract Value (ACV), e.g. 500 colleges * 20% conversion * INR 50,000 = INR 50 Lakh SOM."},
+        {"instruction": "How should an E-Cell structure sponsorship tiers for an E-Summit?", "output": "Create Title Sponsor (40-50% budget, keynote + branding), Co-Sponsor (20-30%, panel + co-branding), Track Sponsor (10-15%, judging + hiring), and In-Kind Partners (F&B, printing, cloud credits)."},
+        {"instruction": "What is the formula for Break-Even Units?", "output": "Break-Even Units = Fixed Costs / Contribution Margin per Unit, where Contribution Margin = Selling Price per Unit - Variable Cost per Unit."},
+        {"instruction": "What is the Mom Test in customer discovery?", "output": "Ask about past concrete behavior and workarounds rather than hypothetical opinions ('Would you use this?'), so customers cannot give polite false positives."},
+        {"instruction": "Name two non-dilutive Indian government grants for early-stage startups.", "output": "Startup India Seed Fund Scheme (SISFS) offering up to INR 20L grant for PoC, and DST NIDHI-PRAYAS offering up to INR 10L for hardware/tech prototypes via TBIs."},
+        {"instruction": "What is a healthy CAC payback period?", "output": "For B2B and SaaS startups, a CAC payback period of 12 months or less is generally considered healthy and capital-efficient."},
+        {"instruction": "How do you apply Porter's Five Forces to a new startup?", "output": "Assess Threat of New Entrants, Bargaining Power of Buyers, Bargaining Power of Suppliers, Threat of Substitutes, and Industry Rivalry to evaluate structural profitability."},
+        {"instruction": "What should be in a 72-hour post-event sponsor impact report?", "output": "Total attendee footfall, social media impressions, event photos, lead/opt-in metrics, and feedback summary to secure renewal for the next edition."},
+    ]
+    return prepare_instruction_dataset(samples, dataset_name="starter_business")
+
+
+def run_lora_training(
+    dataset_name: str = "starter_business",
+    base_model: str = DEFAULT_MLX_BASE_MODEL,
+    iters: int = 20,
+    batch_size: int = 1,
+    lora_layers: int = 4,
+    learning_rate: float = 1e-4,
+) -> Dict[str, Any]:
+    """Run memory-safe MLX-LM LoRA fine-tuning after unloading Ollama models."""
+    ds_dir = settings.DATASETS_DIR / dataset_name
+    if not (ds_dir / "train.jsonl").exists():
+        raise FileNotFoundError(f"Dataset '{dataset_name}' not prepared in {ds_dir}")
+
+    acquired, msg = resource_manager.acquire_workload("mlx_training")
+    if not acquired:
+        raise RuntimeError(msg)
+
+    try:
+        # Unload all Ollama models first to free 16GB unified memory
+        ollama_client.unload_all_models()
+        ok, res_msg = resource_manager.check_can_run(required_free_gb=2.5)
+        if not ok:
+            raise RuntimeError(f"Insufficient memory for MLX training: {res_msg}")
+
+        run_id = uuid.uuid4().hex[:8]
+        adapter_dir = settings.MODELS_DIR / "mlx" / f"adapter_{dataset_name}_{run_id}"
+        adapter_dir.mkdir(parents=True, exist_ok=True)
+
+        cfg = {
+            "base_model": base_model,
+            "dataset_name": dataset_name,
+            "iters": iters,
+            "batch_size": batch_size,
+            "lora_layers": lora_layers,
+            "learning_rate": learning_rate,
+            "max_seq_length": 512,
+        }
+
+        cmd = [
+            sys.executable, "-m", "mlx_lm.lora",
+            "--model", base_model,
+            "--train",
+            "--data", str(ds_dir),
+            "--adapter-path", str(adapter_dir),
+            "--iters", str(iters),
+            "--batch-size", str(batch_size),
+            "--num-layers", str(lora_layers),
+            "--learning-rate", str(learning_rate),
+            "--max-seq-length", "512",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        status = "completed" if proc.returncode == 0 else "failed"
+        metrics = {
+            "returncode": proc.returncode,
+            "stdout_tail": proc.stdout[-1200:],
+            "stderr_tail": proc.stderr[-800:],
+        }
+        db.save_training_run(
+            run_id=run_id,
+            base_model=base_model,
+            dataset_path=str(ds_dir),
+            adapter_dir=str(adapter_dir),
+            status=status,
+            config=cfg,
+            metrics=metrics,
+        )
+        return {"run_id": run_id, "status": status, "adapter_dir": str(adapter_dir), "metrics": metrics}
+    finally:
+        resource_manager.release_workload()
+
+
+def list_adapters() -> List[Dict[str, Any]]:
+    mlx_dir = settings.MODELS_DIR / "mlx"
+    if not mlx_dir.exists():
+        return []
+    adapters = []
+    for p in sorted(mlx_dir.iterdir()):
+        if p.is_dir() and p.name.startswith("adapter_"):
+            files = [f.name for f in p.iterdir()]
+            adapters.append({"name": p.name, "path": str(p), "files": files})
+    return adapters
+
+
+=== FILE: ui/index.html ===
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>V Business Intelligence — Offline AI Workstation</title>
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.1" />
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        regs.forEach((r) => r.unregister());
+      });
+    }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">V</div>
+        <div>
+          <div class="brand-title">V Business Intelligence</div>
+          <div class="brand-sub">Offline AI Workstation</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="navList">
+        <button class="nav-item active" data-tab="dashboard">Dashboard</button>
+        <button class="nav-item" data-tab="ask">Ask V</button>
+        <button class="nav-item" data-tab="research">Deep Research</button>
+        <button class="nav-item" data-tab="startup">Startup Lab</button>
+        <button class="nav-item" data-tab="pitch">Pitch Studio</button>
+        <button class="nav-item" data-tab="finance">Financial Studio</button>
+        <button class="nav-item" data-tab="nec">NEC Battle Mode</button>
+        <button class="nav-item" data-tab="hub">Tools, Skills & Repos</button>
+        <button class="nav-item" data-tab="vault">Knowledge Vault</button>
+        <button class="nav-item" data-tab="training">Training Lab</button>
+        <button class="nav-item" data-tab="settings">Settings</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="offlineBadge">OFFLINE MODE ACTIVE</div>
+        <div class="mini-stat" id="sidebarRam">RAM: -- / 16 GB</div>
+        <div class="mini-stat" id="sidebarModel">Model: --</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <header class="topbar">
+        <h1 id="pageTitle">Dashboard</h1>
+        <div class="topbar-metrics">
+          <span class="chip" id="topOllama">AirLLM: Checking...</span>
+          <span class="chip" id="topRam">RAM: --%</span>
+          <span class="chip" id="topVault">Vault: -- docs</span>
+          <button class="btn-sm btn-ghost" onclick="refreshStatus()">Refresh</button>
+        </div>
+      </header>
+
+      <div class="content-area">
+        <!-- 1. DASHBOARD -->
+        <section id="tab-dashboard" class="tab-panel active">
+          <div class="grid-4">
+            <div class="card stat-card"><div class="stat-label">AirLLM Layer-Slicer (100% Offline)</div><div class="stat-val" id="dashModel">--</div></div>
+            <div class="card stat-card"><div class="stat-label">16 GB Unified RAM &amp; Swap</div><div class="stat-val" id="dashRam">--</div></div>
+            <div class="card stat-card"><div class="stat-label">512 GB SSD Free Headroom</div><div class="stat-val" id="dashSsd">--</div></div>
+            <div class="card stat-card"><div class="stat-label">Knowledge Vault &amp; Deliverables</div><div class="stat-val" id="dashDocs">--</div></div>
+          </div>
+
+          <div class="card mt-20">
+            <div class="row-actions" style="margin-top:0;">
+              <div>
+                <h3>Pre-Flight Offline &amp; Hardware Doctor (16 GB RAM / 512 GB SSD)</h3>
+                <p class="muted">Live verification of AirLLM MLX, PowerPoint MCP, Local Embeddings, OCR, Swap, and SSD headroom.</p>
+              </div>
+              <span class="chip" id="doctorBadge">Checking...</span>
+            </div>
+            <div id="doctorChecksGrid" class="form-grid mt-12">Running diagnostics...</div>
+            <div class="row-actions">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn-primary" onclick="loadOfflineDoctor()">Run Offline Doctor</button>
+                <button class="btn-ghost" onclick="runOptimizeNow()">Optimize Memory &amp; Temp Caches</button>
+                <button class="btn-ghost" onclick="testPowerpointMcp()">Test PowerPoint MCP</button>
+                <button class="btn-ghost" onclick="switchTab('settings')">Download AirLLM Model</button>
+              </div>
+              <span id="dashActionStatus" class="muted"></span>
+            </div>
+          </div>
+
+          <div class="grid-2 mt-20">
+            <div class="card">
+              <h3>Quick Launch Modules</h3>
+              <div class="quick-grid">
+                <button class="quick-btn" onclick="switchTab('nec')">NEC Battle Mode<br><small>20 cases + 15/30/60m timer</small></button>
+                <button class="quick-btn" onclick="switchTab('research')">Deep Research<br><small>RRF citations &amp; gap analysis</small></button>
+                <button class="quick-btn" onclick="switchTab('finance')">Financial Studio<br><small>P&amp;L, unit economics &amp; XLSX</small></button>
+                <button class="quick-btn" onclick="switchTab('hub')">PowerPoint MCP &amp; Skills<br><small>Offline PPTX + 80 local skills</small></button>
+              </div>
+            </div>
+            <div class="card">
+              <h3>Recent Generated Deliverables (<span id="dashFiles">0</span>)</h3>
+              <div id="recentFilesList" class="file-list">Loading...</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. ASK V -->
+        <section id="tab-ask" class="tab-panel">
+          <div class="card chat-container">
+            <div class="chat-header">
+              <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+                <label style="margin:0;"><input type="checkbox" id="askUseRag" checked /> Ground answers in Knowledge Vault (Local RAG)</label>
+                <span class="chip">Backend: AirLLM 4.0.1 (MLX)</span>
+                <input id="askAirllmPath" type="text" placeholder="AirLLM local model path (models/airllm/...)" style="width:280px;" />
+              </div>
+              <button class="btn-sm btn-ghost" onclick="clearChat()">New Chat</button>
+            </div>
+            <div id="chatMessages" class="chat-messages">
+              <div class="msg assistant">Welcome to <strong>V Business Intelligence</strong>. Ask any business, startup, finance, or NEC strategy question—100% offline.</div>
+            </div>
+            <div class="chat-input-row">
+              <textarea id="askInput" rows="2" placeholder="Ask V about unit economics, Indian startup grants, NEC strategy..."></textarea>
+              <button class="btn-primary" onclick="sendAskV()">Send</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. DEEP RESEARCH -->
+        <section id="tab-research" class="tab-panel">
+          <div class="card">
+            <h3>Offline Deep Research Engine</h3>
+            <p class="muted">Decomposes your question, searches local documents, compares evidence, separates facts from assumptions, and identifies gaps.</p>
+            <textarea id="researchQuestion" rows="3" placeholder="e.g., How should a Tier-2 college E-Cell structure corporate sponsorships and measure ROI?"></textarea>
+            <div class="row-actions">
+              <label><input type="checkbox" id="researchDocx" /> Also export DOCX report</label>
+              <button class="btn-primary" onclick="runResearch()">Run Deep Research</button>
+            </div>
+          </div>
+          <div id="researchOutput" class="card mt-20 hidden"></div>
+        </section>
+
+        <!-- 4. STARTUP LAB -->
+        <section id="tab-startup" class="tab-panel">
+          <div class="card">
+            <h3>Startup Lab — 18 Specialist Frameworks</h3>
+            <div class="form-grid">
+              <div>
+                <label>Startup Name</label>
+                <input id="startupName" type="text" value="AgriPulse India" />
+              </div>
+              <div>
+                <label>Target Market</label>
+                <input id="startupMarket" type="text" value="India (Tier-2/3)" />
+              </div>
+              <div>
+                <label>Strategy Module</label>
+                <select id="startupModule"></select>
+              </div>
+            </div>
+            <label class="mt-12">Concept / Problem Description</label>
+            <textarea id="startupIdea" rows="3" placeholder="Describe your startup idea, target customer, and core problem..."></textarea>
+            <div class="row-actions">
+              <button class="btn-primary" onclick="runStartupModule()">Generate Analysis</button>
+            </div>
+          </div>
+          <div id="startupOutput" class="card mt-20 hidden"></div>
+        </section>
+
+        <!-- 5. PITCH STUDIO -->
+        <section id="tab-pitch" class="tab-panel">
+          <div class="card">
+            <h3>Pitch Studio — Editable PPTX & PDF Builder</h3>
+            <div class="form-grid">
+              <div><label>Deck Title</label><input id="pitchTitle" type="text" value="Venture Alpha — Investor Pitch" /></div>
+              <div><label>Subtitle</label><input id="pitchSubtitle" type="text" value="Seed Round | NEC IIT Bombay Showcase" /></div>
+              <div>
+                <label>Deck Type</label>
+                <select id="pitchType">
+                  <option value="pitch_deck">Investor Pitch Deck</option>
+                  <option value="sponsorship_proposal">Sponsorship Proposal</option>
+                  <option value="ecell_presentation">E-Cell Presentation</option>
+                  <option value="event_proposal">Event Proposal</option>
+                </select>
+              </div>
+            </div>
+            <label class="mt-12">Slides Specification (JSON array of {title, bullets})</label>
+            <textarea id="pitchSlidesJson" rows="7">[
+  {"title": "The Problem", "bullets": ["Smallholder farmers lose 28% of produce post-harvest", "Lack of affordable micro-cold storage in Tier-2 mandis"]},
+  {"title": "Our Solution", "bullets": ["Solar-assisted modular cold rooms on pay-per-kg model", "IoT spoilage alerts via WhatsApp"]},
+  {"title": "Traction & Financials", "bullets": ["3 pilot mandis onboarded", "Gross Margin: 62% | LTV:CAC = 4.2x"], "chart": {"title": "Projected Revenue (INR Lakhs)", "labels": ["Q1", "Q2", "Q3", "Q4"], "values": [4, 11, 22, 38]}}
+]</textarea>
+            <div class="row-actions">
+              <label><input type="checkbox" id="pitchExportPdf" checked /> Export PDF via LibreOffice</label>
+              <button class="btn-primary" onclick="generatePitch()">Build Presentation</button>
+            </div>
+          </div>
+          <div id="pitchOutput" class="card mt-20 hidden"></div>
+        </section>
+
+        <!-- 6. FINANCIAL STUDIO -->
+        <section id="tab-finance" class="tab-panel">
+          <div class="card">
+            <h3>Financial Studio — Deterministic Modeling & Excel Formulas</h3>
+            <div class="form-grid-4">
+              <div><label>Business Name</label><input id="finName" type="text" value="Venture Alpha" /></div>
+              <div><label>Months</label><input id="finMonths" type="number" value="12" /></div>
+              <div><label>Initial Cash (INR)</label><input id="finCash" type="number" value="500000" /></div>
+              <div><label>Starting Customers</label><input id="finStartCust" type="number" value="50" /></div>
+              <div><label>New Customers / Mo</label><input id="finNewCust" type="number" value="25" /></div>
+              <div><label>Monthly Churn (0-1)</label><input id="finChurn" type="number" step="0.01" value="0.04" /></div>
+              <div><label>Price / Unit (INR)</label><input id="finPrice" type="number" value="2000" /></div>
+              <div><label>Variable Cost / Unit</label><input id="finVarCost" type="number" value="500" /></div>
+              <div><label>Fixed OpEx / Mo</label><input id="finOpex" type="number" value="120000" /></div>
+              <div><label>Marketing Spend / Mo</label><input id="finMktg" type="number" value="40000" /></div>
+            </div>
+            <div class="row-actions">
+              <button class="btn-primary" onclick="runFinanceModel()">Compute & Export Excel (.xlsx)</button>
+            </div>
+          </div>
+          <div id="financeOutput" class="card mt-20 hidden"></div>
+        </section>
+
+        <!-- 7. NEC BATTLE MODE -->
+        <section id="tab-nec" class="tab-panel">
+          <div class="card">
+            <div class="nec-header">
+              <div>
+                <h3>NEC Competition Workspace — Guided & Quick-Access</h3>
+                <p class="muted">Edit & approve each stage before exporting. Financial numbers come directly from the Python finance engine.</p>
+              </div>
+              <div class="timer-box">
+                <div class="timer-display" id="necTimerDisplay">30:00</div>
+                <div class="timer-btns">
+                  <button class="btn-sm btn-ghost" onclick="setNecTimer(15)">15m</button>
+                  <button class="btn-sm btn-ghost" onclick="setNecTimer(30)">30m</button>
+                  <button class="btn-sm btn-ghost" onclick="setNecTimer(60)">60m</button>
+                  <button class="btn-sm btn-primary" onclick="toggleNecTimer()" id="necTimerBtn">Start</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Competition Quick-Access Mode -->
+            <div class="row-actions" style="border-top:1px solid var(--border); padding-top:12px;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn-sm btn-primary" onclick="startNewNecWorkflow()">New Challenge</button>
+                <select id="necSavedWorkflows" style="width:auto; min-width:190px;" onchange="continueNecWorkflow()">
+                  <option value="">Continue Challenge...</option>
+                </select>
+                <button class="btn-sm btn-ghost" onclick="switchTab('research')">Quick Research</button>
+                <button class="btn-sm btn-ghost" onclick="switchTab('finance')">Financial Calculator</button>
+                <button class="btn-sm btn-ghost" onclick="runNecWorkflowStage(4)">Generate Presentation</button>
+                <button class="btn-sm btn-primary" onclick="exportNecWorkflowAll()">Export All Files</button>
+              </div>
+            </div>
+
+            <div class="form-grid mt-12">
+              <div>
+                <label>Battle Mode</label>
+                <select id="necMode">
+                  <option value="case_solver">Case Solver</option>
+                  <option value="rapid_ideation">Rapid Ideation</option>
+                  <option value="sponsorship_strategist">Sponsorship Strategist</option>
+                  <option value="event_architect">Event Architect</option>
+                  <option value="financial_analyst">Financial Analyst</option>
+                  <option value="timed_practice">Timed Practice</option>
+                </select>
+              </div>
+              <div>
+                <label>Select Practice Case (20 Cases)</label>
+                <select id="necCaseSelect" onchange="onNecCaseSelected()"></select>
+              </div>
+              <div>
+                <label>Challenge Title</label>
+                <input id="necTitleInput" type="text" value="NEC Competition Challenge" />
+              </div>
+            </div>
+            <label class="mt-12">Challenge Prompt (Editable)</label>
+            <textarea id="necPrompt" rows="3"></textarea>
+            <div class="row-actions">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn-ghost" onclick="runNecWorkflowStage(1)">Stage 1: Problem & Research</button>
+                <button class="btn-ghost" onclick="runNecWorkflowStage(2)">Stage 2: Solutions & Selection</button>
+                <button class="btn-ghost" onclick="runNecWorkflowStage(3)">Stage 3: Roadmap, Finance & Risk</button>
+                <button class="btn-ghost" onclick="runNecWorkflowStage(4)">Stage 4: 11-Slide Pitch Draft</button>
+              </div>
+              <div style="display:flex; align-items:center; gap:10px;">
+                <label style="margin:0; display:flex; align-items:center; gap:6px;"><input type="checkbox" id="necExportAll" checked /> Export PPTX+XLSX+PDF</label>
+                <button class="btn-ghost" onclick="solveNecCase()">One-Shot Quick Solve</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Staged Editor & Approval -->
+          <div id="necStageEditor" class="card mt-20 hidden">
+            <div class="row-actions" style="margin-top:0;">
+              <h3 id="necStageTitle">Stage 1 Review & Edit</h3>
+              <span class="chip" id="necWorkflowStatus">Draft</span>
+            </div>
+            <p class="muted mt-12">Review or edit the structured stage output below, then approve to proceed.</p>
+            <textarea id="necStageJsonEditor" rows="12" class="mt-12"></textarea>
+            <div class="row-actions">
+              <button class="btn-primary" onclick="approveNecStage()">Approve & Save Stage</button>
+              <button class="btn-primary" onclick="exportNecWorkflowAll()">Export Final PPTX + XLSX + PDF</button>
+            </div>
+          </div>
+
+          <div id="necOutput" class="card mt-20 hidden"></div>
+        </section>
+
+        <!-- 7C. TOOLS, SKILLS & REPOS HUB -->
+        <section id="tab-hub" class="tab-panel">
+          <div class="grid-2">
+            <div class="card">
+              <h3>Installed CLI Tools &amp; Token Saver (RTK)</h3>
+              <div id="hubToolsList" class="mt-12">Loading...</div>
+              <div class="row-actions">
+                <input id="rtkCmdInput" type="text" value="git status" placeholder="e.g. git status, git log, ls" style="flex:1;" />
+                <button class="btn-primary" onclick="runHubRtk()">Run via RTK</button>
+              </div>
+              <pre id="rtkOutput" class="md-out mt-12 muted"></pre>
+            </div>
+            <div class="card">
+              <h3>Attach Local Git Repository</h3>
+              <p class="muted">Register another repo and optionally index its docs/README into the Knowledge Vault.</p>
+              <div class="mt-12"><label>Repo Name</label><input id="repoNameInput" type="text" placeholder="my-repo" /></div>
+              <div class="mt-12"><label>Local Path or Git URL</label><input id="repoLocInput" type="text" placeholder="/Users/anantraj/..." /></div>
+              <div class="row-actions">
+                <label style="margin:0;"><input type="checkbox" id="repoIndexCheck" checked /> Index into Knowledge Vault</label>
+                <button class="btn-primary" onclick="registerHubRepo()">Add Repo</button>
+              </div>
+              <div id="hubReposList" class="mt-12"></div>
+            </div>
+          </div>
+          <div class="card mt-20">
+            <h3>PowerPoint Offline MCP Server (100% Local)</h3>
+            <p class="muted">100% Offline Policy: Connected exclusively to the local PowerPoint (.pptx) MCP server.</p>
+            <div id="hubMcpList" class="mt-12">Loading MCP servers...</div>
+            <div class="form-grid mt-12">
+              <div><label>MCP Server</label><input id="mcpServerInput" type="text" placeholder="e.g. autodesk-fusion-mcp" /></div>
+              <div><label>Tool Name</label><input id="mcpToolInput" type="text" placeholder="e.g. get_viewport" /></div>
+            </div>
+            <label class="mt-12">Arguments (JSON)</label>
+            <textarea id="mcpArgsInput" rows="2">{}</textarea>
+            <div class="row-actions">
+              <button class="btn-ghost" onclick="inspectMcpTools()">List Tools</button>
+              <button class="btn-primary" onclick="runMcpTool()">Call Local MCP Tool</button>
+            </div>
+            <pre id="mcpOutput" class="md-out mt-12 muted"></pre>
+          </div>
+          <div class="card mt-20">
+            <h3>Discovered Local Skills (<span id="hubSkillsCount">0</span>)</h3>
+            <div id="hubSkillsList" class="mt-12">Loading...</div>
+          </div>
+        </section>
+
+        <!-- 8. KNOWLEDGE VAULT -->
+        <section id="tab-vault" class="tab-panel">
+          <div class="grid-2">
+            <div class="card">
+              <h3>Upload & Index Document</h3>
+              <p class="muted">Supports PDF (with Tesseract OCR), DOCX, TXT, MD, CSV, XLSX.</p>
+              <input type="file" id="vaultFile" />
+              <input type="text" id="vaultCategory" value="uploaded" placeholder="Category (e.g. nec, finance)" class="mt-12" />
+              <div class="row-actions">
+                <button class="btn-primary" onclick="uploadVaultDoc()">Upload & Index</button>
+                <button class="btn-ghost" onclick="reindexVault()">Reindex Library</button>
+              </div>
+              <div id="vaultUploadStatus" class="muted mt-12"></div>
+            </div>
+            <div class="card">
+              <h3>Hybrid Search Test (Semantic + BM25)</h3>
+              <input type="text" id="vaultSearchQuery" placeholder="Search e.g. LTV:CAC, SISFS grant, sponsorship tiers..." />
+              <div class="row-actions">
+                <button class="btn-primary" onclick="searchVault()">Search Vault</button>
+              </div>
+              <div id="vaultSearchResults" class="mt-12"></div>
+            </div>
+          </div>
+          <div class="card mt-20">
+            <h3>Indexed Documents</h3>
+            <div id="vaultDocsTable">Loading...</div>
+          </div>
+        </section>
+
+        <!-- 9. TRAINING LAB -->
+        <section id="tab-training" class="tab-panel">
+          <div class="card">
+            <h3>MLX-LM Training Lab (Apple Silicon LoRA)</h3>
+            <p class="muted">Automatically unloads Ollama models before fine-tuning to stay safely within 16 GB unified memory.</p>
+            <div class="row-actions">
+              <button class="btn-ghost" onclick="prepareStarterDataset()">1. Prepare Starter Business Dataset</button>
+              <button class="btn-primary" onclick="runTraining()">2. Run LoRA Experiment (20 iters)</button>
+            </div>
+            <div id="trainingStatus" class="mt-12"></div>
+          </div>
+          <div class="card mt-20">
+            <h3>Adapters & Training Runs</h3>
+            <div id="adaptersList">Loading...</div>
+          </div>
+        </section>
+
+        <!-- 10. SETTINGS -->
+        <section id="tab-settings" class="tab-panel">
+          <div class="card">
+            <h3>AirLLM Heavy 70B+ Local Runner (100% Offline • 16 GB RAM / 512 GB SSD)</h3>
+            <p class="muted">Streams model layers one-by-one from SSD so 8B–70B+ Llama/Mistral models run in 16 GB RAM (~20s/tok for 8B, ~2.5–3m/tok for 70B). Best for offline batch verification.</p>
+            <div class="mt-12"><span class="chip" id="airllmStatusChip">AirLLM: Checking...</span></div>
+            <div class="form-grid mt-12">
+              <div>
+                <label>Download HuggingFace Model (Llama / Mistral)</label>
+                <input id="airllmRepoInput" type="text" placeholder="mistralai/Mistral-7B-Instruct-v0.3" />
+              </div>
+              <div class="row-actions">
+                <button class="btn-primary" onclick="downloadAirllmModel()">Download to Local SSD</button>
+              </div>
+            </div>
+            <div id="airllmLocalModels" class="mt-12 muted">No AirLLM models downloaded yet.</div>
+            <div class="mt-12">
+              <label>Run Layer-by-Layer Inference</label>
+              <input id="airllmModelPath" type="text" placeholder="/Users/anantraj/Desktop/NECCC/V-Business-Intelligence/models/airllm/..." />
+              <textarea id="airllmPrompt" rows="2" class="mt-12" placeholder="Batch verification prompt for AirLLM..."></textarea>
+              <div class="row-actions">
+                <button class="btn-primary" onclick="runAirllmPrompt()">Run AirLLM (Unloads Ollama First)</button>
+              </div>
+              <pre id="airllmOutput" class="md-out mt-12"></pre>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="/static/app.js?v=1.0.1"></script>
+</body>
+</html>
+
+
+=== FILE: ui/static/app.js ===
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+let currentConvId = null;
+let necCasesCache = [];
+let activeNecWorkflowId = null;
+let activeNecStageNum = 1;
+let timerSeconds = 1800;
+let timerInterval = null;
+
+// --- Navigation ---
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+});
+
+function switchTab(tabId) {
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabId}`));
+  const activeBtn = document.querySelector(`.nav-item[data-tab="${tabId}"]`);
+  document.getElementById("pageTitle").textContent = activeBtn ? activeBtn.textContent : "Workspace";
+}
+
+async function api(url, options = {}) {
+  const resp = await fetch(url, options);
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.detail || "Request failed");
+  return data;
+}
+
+// --- Status & Initialization ---
+async function refreshStatus() {
+  try {
+    const s = await api("/api/status");
+    document.getElementById("offlineBadge").textContent = s.offline_mode ? "100% OFFLINE MODE" : "ONLINE MODE";
+    document.getElementById("sidebarRam").textContent = `RAM: ${s.system.ram_used_gb} GB (${s.system.ram_percent}%) | Swap: ${s.system.swap_used_gb} GB`;
+    document.getElementById("sidebarModel").textContent = `Engine: ${s.active_model}`;
+    document.getElementById("topOllama").textContent = s.airllm_ready ? "AirLLM: Ready (MLX)" : "AirLLM: Setup Needed";
+    document.getElementById("topRam").textContent = `RAM: ${s.system.ram_percent}%`;
+    document.getElementById("topVault").textContent = `Vault: ${s.knowledge.total_documents} docs`;
+
+    document.getElementById("dashModel").textContent = s.active_model;
+    document.getElementById("dashRam").textContent = `${s.system.ram_used_gb} GB (${s.system.memory_pressure}) • Swap ${s.system.swap_used_gb} GB`;
+    const ssdEl = document.getElementById("dashSsd");
+    if (ssdEl) ssdEl.textContent = `${s.system.disk_free_gb} GB free`;
+    document.getElementById("dashDocs").textContent = `${s.knowledge.total_documents} docs (${s.knowledge.total_chunks} chunks)`;
+    document.getElementById("dashFiles").textContent = s.generated_files_count;
+
+    const sel = document.getElementById("settingsModelSelect");
+    if (sel) {
+      const installed = s.installed_models.length ? s.installed_models : [s.active_model];
+      sel.innerHTML = installed.map((m) => `<option value="${escapeHtml(m)}" ${m === s.active_model ? "selected" : ""}>${escapeHtml(m)}</option>`).join("");
+    }
+
+    loadRecentFiles();
+    loadOfflineDoctor();
+  } catch (e) {
+    console.error("Status error:", e);
+  }
+}
+
+async function loadOfflineDoctor() {
+  try {
+    const d = await api("/api/offline/doctor");
+    const badge = document.getElementById("doctorBadge");
+    if (badge) {
+      badge.textContent = d.all_ok ? "FINALS READY (10/10 OK)" : `ATTENTION: ${d.resource_status}`;
+    }
+    const grid = document.getElementById("doctorChecksGrid");
+    if (grid) {
+      const labels = {
+        offline_mode_enforced: "Offline Mode Enforced",
+        hf_offline_env: "HF Offline Env",
+        local_embeddings_ready: "Local bge-small Embeddings",
+        airllm_mlx_ready: "AirLLM 4.0.1 (MLX)",
+        powerpoint_mcp_ready: "PowerPoint MCP (stdio)",
+        tesseract_installed: "Tesseract OCR",
+        ram_16gb_ok: "16 GB RAM Headroom",
+        swap_ok: "Swap < 4 GB Cap",
+        ssd_512gb_ok: "512 GB SSD >= 50 GB Free",
+      };
+      grid.innerHTML = Object.entries(labels).map(([k, lbl]) => {
+        const ok = Boolean(d.checks[k]);
+        return `<div style="display:flex; justify-content:space-between; align-items:center; background:var(--bg); border:1px solid var(--border); padding:8px 10px; border-radius:8px; font-size:12.5px;">
+          <span>${escapeHtml(lbl)}</span>
+          <span class="chip" style="color:${ok ? "var(--accent)" : "var(--danger)"};">${ok ? "PASS" : "FAIL"}</span>
+        </div>`;
+      }).join("");
+    }
+  } catch (e) {}
+}
+
+async function runOptimizeNow() {
+  const st = document.getElementById("dashActionStatus");
+  if (st) st.textContent = "Optimizing RAM & purging temp files...";
+  try {
+    const res = await api("/api/system/optimize", { method: "POST" });
+    if (st) st.textContent = `Optimized (removed ${res.removed_temp_files} temp files, RAM ${res.system.ram_percent}%).`;
+    refreshStatus();
+  } catch (e) { if (st) st.textContent = `Error: ${e.message}`; }
+}
+
+async function testPowerpointMcp() {
+  const st = document.getElementById("dashActionStatus");
+  if (st) st.textContent = "Testing offline PowerPoint MCP...";
+  try {
+    const res = await api("/api/mcp/call", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server_name: "powerpoint-mcp", tool_name: "pptx_list_decks", arguments: {} }),
+    });
+    const parsed = JSON.parse(res.result.content[0].text);
+    if (st) st.textContent = `PowerPoint MCP OK (${parsed.count} .pptx decks found).`;
+  } catch (e) { if (st) st.textContent = `MCP Error: ${e.message}`; }
+}
+
+async function loadRecentFiles() {
+  try {
+    const files = await api("/api/outputs");
+    const el = document.getElementById("recentFilesList");
+    if (!files.length) { el.innerHTML = '<div class="muted">No files generated yet.</div>'; return; }
+    el.innerHTML = files.slice(0, 8).map((f) => `
+      <div class="file-item">
+        <span><strong>[${f.file_type.toUpperCase()}]</strong> ${f.title}</span>
+        <a href="/api/outputs/download?path=${encodeURIComponent(f.filepath)}">Download</a>
+      </div>`).join("");
+  } catch (e) {}
+}
+
+async function loadStartupModules() {
+  const mods = await api("/api/startup/modules");
+  const sel = document.getElementById("startupModule");
+  sel.innerHTML = Object.keys(mods).map((k) => `<option value="${k}">${k.replace(/_/g, " ").toUpperCase()}</option>`).join("");
+}
+
+async function loadNecCases() {
+  necCasesCache = await api("/api/nec/cases");
+  const sel = document.getElementById("necCaseSelect");
+  sel.innerHTML = `<option value="">-- Custom Challenge --</option>` +
+    necCasesCache.map((c) => `<option value="${c.id}">[${c.recommended_minutes}m | ${c.category}] ${c.title}</option>`).join("");
+}
+
+function onNecCaseSelected() {
+  const id = document.getElementById("necCaseSelect").value;
+  const c = necCasesCache.find((x) => x.id === id);
+  if (c) {
+    document.getElementById("necTitleInput").value = c.title;
+    document.getElementById("necPrompt").value = c.prompt;
+    setNecTimer(c.recommended_minutes);
+  }
+}
+
+async function loadNecWorkflows() {
+  try {
+    const wfs = await api("/api/nec/workflows");
+    const sel = document.getElementById("necSavedWorkflows");
+    sel.innerHTML = `<option value="">Continue Challenge...</option>` +
+      wfs.map((w) => `<option value="${w.id}">[Stage ${w.current_stage}] ${w.title}</option>`).join("");
+  } catch (e) {}
+}
+
+async function startNewNecWorkflow() {
+  const title = document.getElementById("necTitleInput").value.trim() || "NEC Competition Challenge";
+  const prompt_text = document.getElementById("necPrompt").value.trim();
+  if (!prompt_text) { alert("Enter a challenge prompt or select one of the 20 practice cases first."); return; }
+  const wf = await api("/api/nec/workflows", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title, mode: document.getElementById("necMode").value, prompt_text }),
+  });
+  activeNecWorkflowId = wf.id;
+  loadNecWorkflows();
+  runNecWorkflowStage(1);
+}
+
+async function continueNecWorkflow() {
+  const id = document.getElementById("necSavedWorkflows").value;
+  if (!id) return;
+  const wf = await api(`/api/nec/workflows/${id}`);
+  activeNecWorkflowId = wf.id;
+  document.getElementById("necTitleInput").value = wf.title;
+  document.getElementById("necPrompt").value = wf.prompt_text;
+  showNecStageEditor(wf, wf.current_stage);
+}
+
+function showNecStageEditor(wf, stageNum) {
+  activeNecStageNum = stageNum;
+  const editorCard = document.getElementById("necStageEditor");
+  editorCard.classList.remove("hidden");
+  document.getElementById("necStageTitle").textContent = `Stage ${stageNum} Review & Edit (${wf.title})`;
+  const approved = (wf.approved_stages || []).includes(stageNum);
+  document.getElementById("necWorkflowStatus").textContent = approved ? "Approved" : "Draft — Review & Approve";
+  const payload = stageNum === 4 ? { slides: wf.slides } : (wf.stages[String(stageNum)] || {});
+  document.getElementById("necStageJsonEditor").value = JSON.stringify(payload, null, 2);
+}
+
+async function runNecWorkflowStage(stageNum) {
+  if (!activeNecWorkflowId) {
+    await startNewNecWorkflow();
+    if (stageNum === 1) return;
+  }
+  const editorCard = document.getElementById("necStageEditor");
+  editorCard.classList.remove("hidden");
+  document.getElementById("necStageTitle").textContent = `Running Stage ${stageNum} locally...`;
+  try {
+    const wf = await api(`/api/nec/workflows/${activeNecWorkflowId}/stage/${stageNum}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    showNecStageEditor(wf, stageNum);
+    loadNecWorkflows();
+  } catch (e) {
+    document.getElementById("necStageTitle").textContent = `Stage ${stageNum} Error: ${e.message}`;
+  }
+}
+
+async function approveNecStage() {
+  if (!activeNecWorkflowId) return;
+  const raw = JSON.parse(document.getElementById("necStageJsonEditor").value);
+  const wf = await api(`/api/nec/workflows/${activeNecWorkflowId}/stage/${activeNecStageNum}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ edited_data: raw, approve: true }),
+  });
+  if (activeNecStageNum === 4 && raw.slides) wf.slides = raw.slides;
+  showNecStageEditor(wf, activeNecStageNum);
+  loadNecWorkflows();
+}
+
+async function exportNecWorkflowAll() {
+  if (!activeNecWorkflowId) { alert("Start or select a challenge workflow first."); return; }
+  const out = document.getElementById("necOutput");
+  out.classList.remove("hidden");
+  out.innerHTML = "Exporting final 11-slide PPTX, verified XLSX, and PDF...";
+  let slidesOverride = null;
+  if (activeNecStageNum === 4) {
+    try {
+      const parsed = JSON.parse(document.getElementById("necStageJsonEditor").value);
+      if (parsed.slides) slidesOverride = parsed.slides;
+    } catch (e) {}
+  }
+  try {
+    const res = await api(`/api/nec/workflows/${activeNecWorkflowId}/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slides_override: slidesOverride }),
+    });
+    out.innerHTML = `<h3>Final NEC Deliverables Exported</h3>
+      <p class="mt-12">
+        <a href="/api/outputs/download?path=${encodeURIComponent(res.pptx.filepath)}">[PPTX (${res.pptx.slide_count} slides)]</a> &nbsp;
+        <a href="/api/outputs/download?path=${encodeURIComponent(res.xlsx_path)}">[XLSX Financial Model]</a> &nbsp;
+        <a href="/api/outputs/download?path=${encodeURIComponent(res.pdf.filepath)}">[PDF Deck]</a>
+      </p>`;
+    loadRecentFiles();
+  } catch (e) { out.innerHTML = `Export Error: ${e.message}`; }
+}
+
+async function loadVaultDocs() {
+  const docs = await api("/api/knowledge/documents");
+  const el = document.getElementById("vaultDocsTable");
+  if (!docs.length) { el.innerHTML = '<div class="muted">No documents indexed.</div>'; return; }
+  el.innerHTML = `<table><thead><tr><th>Filename</th><th>Category</th><th>Pages</th><th>Chunks</th><th>OCR</th></tr></thead><tbody>` +
+    docs.map((d) => `<tr><td>${d.filename}</td><td>${d.category}</td><td>${d.page_count}</td><td>${d.chunk_count}</td><td>${d.ocr_used ? "Yes" : "No"}</td></tr>`).join("") +
+    `</tbody></table>`;
+}
+
+// --- Ask V ---
+async function sendAskV() {
+  const input = document.getElementById("askInput");
+  const msg = input.value.trim();
+  if (!msg) return;
+  input.value = "";
+  const box = document.getElementById("chatMessages");
+  box.innerHTML += `<div class="msg user">${msg}</div>`;
+  const thinking = document.createElement("div");
+  thinking.className = "msg assistant";
+  thinking.textContent = "Thinking locally...";
+  box.appendChild(thinking);
+  box.scrollTop = box.scrollHeight;
+
+  try {
+    const airllmPath = document.getElementById("askAirllmPath").value.trim();
+    const payload = {
+      message: msg,
+      conversation_id: currentConvId,
+      backend: "airllm",
+      use_rag: document.getElementById("askUseRag").checked,
+    };
+    if (airllmPath) payload.model = airllmPath;
+    const res = await api("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    currentConvId = res.conversation_id;
+    const cites = res.citations.length ? `\n\nSources: ${res.citations.map((c) => `${c.filename} (p.${c.page_number})`).join(", ")}` : "";
+    thinking.textContent = `${res.reply}${cites}\n\n[${res.backend || "airllm"} • ${res.model} • ${res.tokens_per_sec} tok/s]`;
+  } catch (e) {
+    thinking.textContent = `Error: ${e.message}`;
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function clearChat() {
+  currentConvId = null;
+  document.getElementById("chatMessages").innerHTML = '<div class="msg assistant">New conversation started. Ask any business question.</div>';
+}
+
+// --- Deep Research ---
+async function runResearch() {
+  const q = document.getElementById("researchQuestion").value.trim();
+  if (!q) return;
+  const out = document.getElementById("researchOutput");
+  out.classList.remove("hidden");
+  out.innerHTML = "Running multi-step local research...";
+  try {
+    const res = await api("/api/research", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: q, export_docx: document.getElementById("researchDocx").checked }),
+    });
+    out.innerHTML = `<h3>Research Report (${res.tokens_per_sec} tok/s)</h3>
+      <p class="muted">Sub-questions: ${res.sub_questions.join(" | ")}</p>
+      <pre class="md-out mt-12">${res.report_markdown}</pre>`;
+    loadRecentFiles();
+  } catch (e) { out.innerHTML = `Error: ${e.message}`; }
+}
+
+// --- Startup Lab ---
+async function runStartupModule() {
+  const out = document.getElementById("startupOutput");
+  out.classList.remove("hidden");
+  out.innerHTML = "Generating startup analysis...";
+  try {
+    const res = await api("/api/startup/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        startup_name: document.getElementById("startupName").value,
+        target_market: document.getElementById("startupMarket").value,
+        module_type: document.getElementById("startupModule").value,
+        idea_description: document.getElementById("startupIdea").value,
+      }),
+    });
+    out.innerHTML = `<h3>${res.startup_name} — ${res.module_type.toUpperCase()}</h3><pre class="md-out mt-12">${res.result_markdown}</pre>`;
+  } catch (e) { out.innerHTML = `Error: ${e.message}`; }
+}
+
+// --- Pitch Studio ---
+async function generatePitch() {
+  const out = document.getElementById("pitchOutput");
+  out.classList.remove("hidden");
+  out.innerHTML = "Building PPTX & validating exports...";
+  try {
+    const slides = JSON.parse(document.getElementById("pitchSlidesJson").value);
+    const res = await api("/api/pitch/pptx", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: document.getElementById("pitchTitle").value,
+        subtitle: document.getElementById("pitchSubtitle").value,
+        deck_type: document.getElementById("pitchType").value,
+        slides,
+        export_pdf: document.getElementById("pitchExportPdf").checked,
+      }),
+    });
+    let links = `<a href="/api/outputs/download?path=${encodeURIComponent(res.filepath)}">Download PPTX (${res.slide_count} slides)</a>`;
+    if (res.pdf_filepath) links += ` | <a href="/api/outputs/download?path=${encodeURIComponent(res.pdf_filepath)}">Download PDF</a>`;
+    out.innerHTML = `<h3>Export Ready (Validated: ${res.validated})</h3><p class="mt-12">${links}</p>
+      <p class="muted mt-12">Overflow Warnings: ${res.overflow_warnings.length}</p>`;
+    loadRecentFiles();
+  } catch (e) { out.innerHTML = `Error: ${e.message}`; }
+}
+
+// --- Financial Studio ---
+async function runFinanceModel() {
+  const out = document.getElementById("financeOutput");
+  out.classList.remove("hidden");
+  out.innerHTML = "Computing financial model...";
+  try {
+    const res = await api("/api/finance/model", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        business_name: document.getElementById("finName").value,
+        months: Number(document.getElementById("finMonths").value),
+        initial_cash: Number(document.getElementById("finCash").value),
+        starting_customers: Number(document.getElementById("finStartCust").value),
+        monthly_new_customers: Number(document.getElementById("finNewCust").value),
+        monthly_churn_rate: Number(document.getElementById("finChurn").value),
+        price_per_unit: Number(document.getElementById("finPrice").value),
+        variable_cost_per_unit: Number(document.getElementById("finVarCost").value),
+        fixed_monthly_opex: Number(document.getElementById("finOpex").value),
+        monthly_marketing_spend: Number(document.getElementById("finMktg").value),
+        export_xlsx: true,
+      }),
+    });
+    const s = res.model.summary;
+    const dl = res.xlsx_path ? `<a href="/api/outputs/download?path=${encodeURIComponent(res.xlsx_path)}" class="btn-primary" style="text-decoration:none;">Download Editable Excel (.xlsx)</a>` : "";
+    out.innerHTML = `<div class="row-actions"><h3>Summary & Verified KPIs (Verified: ${res.verification.verified})</h3>${dl}</div>
+      <div class="grid-4 mt-12">
+        <div class="card"><div class="stat-label">Total Revenue</div><div class="stat-val">${s.total_revenue.toLocaleString()}</div></div>
+        <div class="card"><div class="stat-label">Net Profit</div><div class="stat-val">${s.total_net_profit.toLocaleString()}</div></div>
+        <div class="card"><div class="stat-label">LTV : CAC</div><div class="stat-val">${s.ltv_cac_ratio}x</div></div>
+        <div class="card"><div class="stat-label">Break-Even Units/Mo</div><div class="stat-val">${s.breakeven_units_monthly}</div></div>
+      </div>`;
+    loadRecentFiles();
+  } catch (e) { out.innerHTML = `Error: ${e.message}`; }
+}
+
+// --- NEC Battle Mode ---
+function setNecTimer(mins) {
+  clearInterval(timerInterval); timerInterval = null;
+  document.getElementById("necTimerBtn").textContent = "Start";
+  timerSeconds = mins * 60;
+  renderTimer();
+}
+function renderTimer() {
+  const m = String(Math.floor(timerSeconds / 60)).padStart(2, "0");
+  const s = String(timerSeconds % 60).padStart(2, "0");
+  document.getElementById("necTimerDisplay").textContent = `${m}:${s}`;
+}
+function toggleNecTimer() {
+  const btn = document.getElementById("necTimerBtn");
+  if (timerInterval) { clearInterval(timerInterval); timerInterval = null; btn.textContent = "Start"; return; }
+  btn.textContent = "Pause";
+  timerInterval = setInterval(() => {
+    if (timerSeconds > 0) { timerSeconds--; renderTimer(); }
+    else { clearInterval(timerInterval); timerInterval = null; btn.textContent = "Done"; }
+  }, 1000);
+}
+
+async function solveNecCase() {
+  const out = document.getElementById("necOutput");
+  out.classList.remove("hidden");
+  out.innerHTML = "Generating full NEC strategy + PPTX + XLSX + PDF...";
+  try {
+    const res = await api("/api/nec/solve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: document.getElementById("necMode").value,
+        case_id: document.getElementById("necCaseSelect").value || null,
+        prompt_text: document.getElementById("necPrompt").value,
+        duration_minutes: Math.max(15, Math.round(timerSeconds / 60)),
+        generate_exports: document.getElementById("necExportAll").checked,
+      }),
+    });
+    const links = res.output_files.map((f) => `<a href="/api/outputs/download?path=${encodeURIComponent(f.filepath)}">[${f.type.toUpperCase()}]</a>`).join(" &nbsp; ");
+    out.innerHTML = `<h3>${res.case_title}</h3><p class="mt-12">Exports: ${links}</p>
+      <pre class="md-out mt-12">${JSON.stringify(res.solution, null, 2)}</pre>`;
+    loadRecentFiles();
+  } catch (e) { out.innerHTML = `Error: ${e.message}`; }
+}
+
+// --- Knowledge Vault ---
+async function uploadVaultDoc() {
+  const fileInput = document.getElementById("vaultFile");
+  if (!fileInput.files.length) return;
+  const fd = new FormData();
+  fd.append("file", fileInput.files[0]);
+  fd.append("category", document.getElementById("vaultCategory").value || "uploaded");
+  const st = document.getElementById("vaultUploadStatus");
+  st.textContent = "Extracting & indexing...";
+  try {
+    const res = await api("/api/knowledge/upload", { method: "POST", body: fd });
+    st.textContent = `Status: ${res.status}`;
+    loadVaultDocs(); refreshStatus();
+  } catch (e) { st.textContent = `Error: ${e.message}`; }
+}
+
+async function reindexVault() {
+  const res = await api("/api/knowledge/reindex", { method: "POST" });
+  document.getElementById("vaultUploadStatus").textContent = `Indexed: ${res.indexed}, Duplicates: ${res.duplicates}`;
+  loadVaultDocs(); refreshStatus();
+}
+
+async function searchVault() {
+  const q = document.getElementById("vaultSearchQuery").value.trim();
+  if (!q) return;
+  const hits = await api("/api/knowledge/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: q, top_k: 5 }),
+  });
+  document.getElementById("vaultSearchResults").innerHTML = hits.map((h) =>
+    `<div class="card mt-12"><strong>${h.filename} (p.${h.page_number})</strong> — Score: ${h.score}<p class="muted mt-12">${h.text.slice(0, 220)}...</p></div>`
+  ).join("") || '<div class="muted">No matches.</div>';
+}
+
+// --- Training Lab ---
+async function prepareStarterDataset() {
+  const res = await api("/api/training/prepare-starter", { method: "POST" });
+  document.getElementById("trainingStatus").textContent = `Prepared ${res.total_cleaned} examples (${res.train_count} train / ${res.valid_count} valid).`;
+}
+
+async function runTraining() {
+  const st = document.getElementById("trainingStatus");
+  st.textContent = "Unloading Ollama & running MLX LoRA training...";
+  try {
+    const res = await api("/api/training/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataset_name: "starter_business", iters: 20, lora_layers: 4 }),
+    });
+    st.textContent = `Training ${res.status}: ${res.adapter_dir}`;
+    loadAdapters();
+  } catch (e) { st.textContent = `Error: ${e.message}`; }
+}
+
+async function loadAdapters() {
+  const res = await api("/api/training/adapters");
+  document.getElementById("adaptersList").innerHTML = res.adapters.map((a) => `<div class="file-item"><span>${a.name}</span><span class="muted">${a.files.length} files</span></div>`).join("") || '<div class="muted">No adapters trained yet.</div>';
+}
+
+// --- Settings ---
+async function saveActiveModel() {
+  const m = document.getElementById("settingsModelSelect").value;
+  await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "active_model", value: m }) });
+  refreshStatus();
+}
+
+async function runModelBenchmark() {
+  const m = document.getElementById("settingsModelSelect").value;
+  const el = document.getElementById("benchmarkResult");
+  el.textContent = `Benchmarking ${m} at 8K context...`;
+  try {
+    const res = await api("/api/models/benchmark", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: m, num_ctx: 8192 }) });
+    el.innerHTML = `<pre class="md-out">${JSON.stringify(res, null, 2)}</pre>`;
+  } catch (e) { el.textContent = `Error: ${e.message}`; }
+}
+
+async function unloadAllModels() {
+  await api("/api/models/unload", { method: "POST" });
+  refreshStatus();
+}
+
+// --- Tools, Skills & Repos Hub (100% Offline) ---
+async function loadHubOverview() {
+  try {
+    const data = await api("/api/hub/overview");
+    document.getElementById("hubToolsList").innerHTML = data.tools.map((t) =>
+      `<div class="file-item"><span><strong>${t.name}</strong> — <span class="muted">${t.description}</span></span><span class="chip">${t.installed ? "Installed" : "Missing"}</span></div>`
+    ).join("");
+    document.getElementById("hubReposList").innerHTML = data.repos.map((r) =>
+      `<div class="file-item"><span><strong>${r.name}</strong> (${r.location})</span><span class="chip">${r.indexed ? "Indexed" : "Registered"}</span></div>`
+    ).join("") || '<div class="muted">No external repos registered yet.</div>';
+    document.getElementById("hubSkillsCount").textContent = data.skills.length;
+    document.getElementById("hubSkillsList").innerHTML = data.skills.slice(0, 40).map((s) =>
+      `<div class="file-item"><span><strong>${escapeHtml(s.name)}</strong></span><span class="muted">${escapeHtml(s.description || s.path)}</span></div>`
+    ).join("");
+    loadMcpServers();
+  } catch (e) {}
+}
+
+async function loadMcpServers() {
+  try {
+    const servers = await api("/api/mcp/servers");
+    const el = document.getElementById("hubMcpList");
+    if (!el) return;
+    el.innerHTML = servers.map((s) => `
+      <div class="file-item">
+        <span><strong>${escapeHtml(s.name)}</strong> — <span class="muted">${escapeHtml(s.policy_reason)}</span></span>
+        <span style="display:flex; gap:8px; align-items:center;">
+          <span class="chip">${s.offline_allowed ? "Allowed (Offline)" : "Blocked (Remote)"}</span>
+          ${s.offline_allowed ? `<button class="btn-sm btn-ghost" onclick="document.getElementById('mcpServerInput').value='${escapeHtml(s.name)}'; inspectMcpTools()">Inspect</button>` : ""}
+        </span>
+      </div>`).join("") || '<div class="muted">No local MCP servers found.</div>';
+  } catch (e) {}
+}
+
+async function inspectMcpTools() {
+  const server_name = document.getElementById("mcpServerInput").value.trim();
+  if (!server_name) return;
+  const out = document.getElementById("mcpOutput");
+  out.textContent = `Inspecting local MCP '${server_name}'...`;
+  try {
+    const res = await api("/api/mcp/tools", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server_name }),
+    });
+    out.textContent = JSON.stringify(res, null, 2);
+  } catch (e) { out.textContent = `Error: ${e.message}`; }
+}
+
+async function runMcpTool() {
+  const server_name = document.getElementById("mcpServerInput").value.trim();
+  const tool_name = document.getElementById("mcpToolInput").value.trim();
+  if (!server_name || !tool_name) return;
+  const out = document.getElementById("mcpOutput");
+  out.textContent = `Calling ${server_name}.${tool_name} offline...`;
+  try {
+    const args = JSON.parse(document.getElementById("mcpArgsInput").value || "{}");
+    const res = await api("/api/mcp/call", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server_name, tool_name, arguments: args }),
+    });
+    out.textContent = JSON.stringify(res, null, 2);
+  } catch (e) { out.textContent = `Error: ${e.message}`; }
+}
+
+async function registerHubRepo() {
+  const name = document.getElementById("repoNameInput").value.trim();
+  const location = document.getElementById("repoLocInput").value.trim();
+  if (!location) return;
+  await api("/api/hub/repos", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, location, index_into_vault: document.getElementById("repoIndexCheck").checked }),
+  });
+  loadHubOverview();
+  refreshStatus();
+}
+
+async function runHubRtk() {
+  const subcommand = document.getElementById("rtkCmdInput").value.trim();
+  const out = document.getElementById("rtkOutput");
+  try {
+    const res = await api("/api/hub/rtk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subcommand }),
+    });
+    out.textContent = res.output || "(no output)";
+  } catch (e) { out.textContent = `Error: ${e.message}`; }
+}
+
+// --- AirLLM Heavy Local Runner ---
+async function loadAirllmStatus() {
+  try {
+    const s = await api("/api/airllm/status");
+    const chip = document.getElementById("airllmStatusChip");
+    if (chip) chip.textContent = s.available ? "AirLLM 4.0.1 (MLX): Ready" : "AirLLM: Unavailable";
+    const list = document.getElementById("airllmLocalModels");
+    if (list) {
+      list.innerHTML = s.local_models.length
+        ? s.local_models.map((m) => `<div class="file-item"><span><strong>${m.name}</strong> (${m.size_gb} GB)</span><button class="btn-sm btn-ghost" onclick="document.getElementById('airllmModelPath').value='${m.path}'">Select</button></div>`).join("")
+        : '<div class="muted">No AirLLM models downloaded yet. Recommended: ' + s.recommended_repos.join(", ") + "</div>";
+    }
+  } catch (e) {}
+}
+
+async function downloadAirllmModel() {
+  const repo_id = document.getElementById("airllmRepoInput").value.trim();
+  if (!repo_id) return;
+  const out = document.getElementById("airllmOutput");
+  out.textContent = `Downloading ${repo_id} into models/airllm/ (this may take several minutes)...`;
+  try {
+    const res = await api("/api/airllm/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo_id }),
+    });
+    out.textContent = `Downloaded to: ${res.local_path}`;
+    document.getElementById("airllmModelPath").value = res.local_path;
+    loadAirllmStatus();
+  } catch (e) { out.textContent = `Error: ${e.message}`; }
+}
+
+async function runAirllmPrompt() {
+  const model = document.getElementById("airllmModelPath").value.trim();
+  const prompt = document.getElementById("airllmPrompt").value.trim();
+  if (!model || !prompt) return;
+  const out = document.getElementById("airllmOutput");
+  out.textContent = "Unloading Ollama & streaming layers from SSD via AirLLM MLX...";
+  try {
+    const res = await api("/api/airllm/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, prompt, max_new_tokens: 64 }),
+    });
+    out.textContent = `[${res.backend} • ${res.wall_time_sec}s]\n\n${res.response}`;
+  } catch (e) { out.textContent = `Error: ${e.message}`; }
+}
+
+// Boot
+refreshStatus();
+loadStartupModules();
+loadNecCases();
+loadNecWorkflows();
+loadVaultDocs();
+loadAdapters();
+loadHubOverview();
+loadAirllmStatus();

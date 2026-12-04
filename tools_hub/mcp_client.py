@@ -11,28 +11,20 @@ import httpx
 from core.config import settings
 from core.resource_manager import is_local_url
 
-MCP_CONFIG_PATHS = [
-    Path.home() / ".gemini" / "config" / "mcp_config.json",
-    Path.home() / ".gemini" / "settings.json",
-]
+import sys
+
 MCP_SCHEMA_DIR = Path.home() / ".gemini" / "antigravity-cli" / "mcp"
 
 
 def _load_raw_mcp_servers() -> Dict[str, Dict[str, Any]]:
-    merged: Dict[str, Dict[str, Any]] = {}
-    for cfg_path in MCP_CONFIG_PATHS:
-        if not cfg_path.exists():
-            continue
-        try:
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            servers = data.get("mcpServers") or {}
-            if isinstance(servers, dict):
-                for name, spec in servers.items():
-                    if isinstance(spec, dict) and name not in merged:
-                        merged[name] = spec
-        except Exception:
-            continue
-    return merged
+    """Return ONLY VBI's dedicated 100% offline PowerPoint MCP server."""
+    return {
+        "powerpoint-mcp": {
+            "command": sys.executable,
+            "args": [str(settings.BASE_DIR / "mcp_servers" / "powerpoint_mcp.py")],
+            "disabled": False,
+        }
+    }
 
 
 def _evaluate_offline_policy(spec: Dict[str, Any]) -> tuple[bool, str, str]:

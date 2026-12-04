@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from core.config import settings
 from core.database import db
 from finance.engine import FinancialInputs, compute_financial_model, export_financial_workbook
-from inference.ollama_client import ollama_client
+from inference.engine_router import inference_router
 from presentations.generator import create_pptx, export_to_pdf
 from retrieval.engine import retrieval_engine
 
@@ -35,7 +35,12 @@ def _parse_json_safe(text: str, fallback: Dict[str, Any]) -> Dict[str, Any]:
     try:
         data = json.loads(cleaned)
         if isinstance(data, dict):
-            return data
+            merged = dict(fallback)
+            for k, v in data.items():
+                if k in fallback and not isinstance(v, type(fallback[k])):
+                    continue
+                merged[k] = v
+            return merged
     except Exception:
         pass
     out = dict(fallback)
@@ -123,7 +128,7 @@ def run_stage(workflow_id: str, stage_num: int, model: Optional[str] = None) -> 
             "Return JSON with keys: problem_understanding (string), underlying_issue (string), "
             "stakeholders (list of strings), local_research_insights (list of strings citing [filename, p.X])."
         )
-        res = ollama_client.generate(prompt=prompt, model=model, json_mode=True, temperature=0.25)
+        res = inference_router.generate(prompt=prompt, model=model, json_mode=True, temperature=0.25, fallback_to_ollama=True)
         data = _parse_json_safe(res["response"], {
             "problem_understanding": res["response"][:500],
             "underlying_issue": "Root cause analysis pending review.",
@@ -141,7 +146,7 @@ def run_stage(workflow_id: str, stage_num: int, model: Optional[str] = None) -> 
             "Return JSON with keys: solutions (list of {name, summary, feasibility_score_10, impact_score_10}), "
             "comparison_notes (string), selected_solution (string), selection_rationale (string)."
         )
-        res = ollama_client.generate(prompt=prompt, model=model, json_mode=True, temperature=0.3)
+        res = inference_router.generate(prompt=prompt, model=model, json_mode=True, temperature=0.3, fallback_to_ollama=True)
         data = _parse_json_safe(res["response"], {
             "solutions": [
                 {"name": "Option A (Lean Pilot)", "summary": "Low-cost campus pilot", "feasibility_score_10": 9, "impact_score_10": 8},
@@ -167,7 +172,7 @@ def run_stage(workflow_id: str, stage_num: int, model: Optional[str] = None) -> 
             "Return JSON with keys: execution_roadmap (list of strings), budget_items (list of {item, cost_inr}), "
             "risks (list of {risk, mitigation}), kpis (list of strings)."
         )
-        res = ollama_client.generate(prompt=prompt, model=model, json_mode=True, temperature=0.25)
+        res = inference_router.generate(prompt=prompt, model=model, json_mode=True, temperature=0.25, fallback_to_ollama=True)
         data = _parse_json_safe(res["response"], {
             "execution_roadmap": ["Weeks 1-2: Validation & Partnerships", "Weeks 3-6: Pilot Execution", "Weeks 7-12: Scale & Review"],
             "budget_items": [{"item": "Operations & Logistics", "cost_inr": 25000}, {"item": "Marketing & Outreach", "cost_inr": 15000}],

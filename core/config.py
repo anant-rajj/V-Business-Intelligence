@@ -1,4 +1,5 @@
 from pathlib import Path
+from pydantic import ConfigDict
 from pydantic_settings import BaseSettings
 
 
@@ -27,30 +28,38 @@ class Settings(BaseSettings):
     OFFLINE_MODE: bool = True
     ALLOW_EXTERNAL_NETWORK: bool = False
 
-    # Local Ollama Inference
+    # Local Ollama Inference (tuned for 16 GB Unified RAM, 10-12 GB model budget)
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
-    DEFAULT_MODEL: str = "qwen3:8b"
-    FAST_MODEL: str = "qwen3:4b"
-    DEFAULT_NUM_CTX: int = 8192
-    MAX_NUM_CTX: int = 16384
+    DEFAULT_BACKEND: str = "ollama"
+    DEFAULT_MODEL: str = "vbi-nec-coach:latest"
+    FAST_MODEL: str = "qwen2.5:1.5b"
+    MODEL_RAM_BUDGET_GB: float = 12.0
+    DEFAULT_NUM_CTX: int = 4096
+    MAX_NUM_CTX: int = 8192
     OLLAMA_TIMEOUT_SECONDS: float = 360.0
+    OLLAMA_KEEP_ALIVE: str = "5m"
+    OLLAMA_FLASH_ATTENTION: str = "1"
+    OLLAMA_KV_CACHE_TYPE: str = "q8_0"
+    OLLAMA_MAX_LOADED_MODELS: str = "1"
+    OLLAMA_NUM_PARALLEL: str = "1"
 
     # Local Embeddings
     EMBEDDING_MODEL_NAME: str = "BAAI/bge-small-en-v1.5"
     EMBEDDING_LOCAL_PATH: Path = BASE_DIR / "models" / "embeddings" / "bge-small-en-v1.5"
 
-    # Resource Management (16 GB Unified Memory M5)
+    # Resource Management (16 GB Unified RAM + 512 GB SSD MacBook)
     TOTAL_RAM_GB: float = 16.0
-    RAM_WARNING_PERCENT: float = 88.0
-    RAM_CRITICAL_PERCENT: float = 95.0
-    MIN_FREE_DISK_GB: float = 5.0
+    TOTAL_SSD_GB: float = 512.0
+    RAM_WARNING_PERCENT: float = 85.0
+    RAM_CRITICAL_PERCENT: float = 94.0
+    MAX_SWAP_GB: float = 4.0
+    MIN_FREE_DISK_GB: float = 50.0
 
     # Chunking
     CHUNK_SIZE_CHARS: int = 1200
     CHUNK_OVERLAP_CHARS: int = 200
 
-    class Config:
-        env_prefix = "VBI_"
+    model_config = ConfigDict(env_prefix="VBI_")
 
 
 settings = Settings()

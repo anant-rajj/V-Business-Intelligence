@@ -37,26 +37,93 @@ async function api(url, options = {}) {
 async function refreshStatus() {
   try {
     const s = await api("/api/status");
-    document.getElementById("offlineBadge").textContent = s.offline_mode ? "OFFLINE MODE ACTIVE" : "ONLINE MODE";
-    document.getElementById("sidebarRam").textContent = `RAM: ${s.system.ram_used_gb} / ${s.system.ram_total_gb} GB (${s.system.ram_percent}%)`;
-    document.getElementById("sidebarModel").textContent = `Model: ${s.active_model}`;
-    document.getElementById("topOllama").textContent = s.ollama_healthy ? "Ollama: Ready" : "Ollama: Offline";
-    document.getElementById("topRam").textContent = `RAM: ${s.system.ram_percent}%`;
-    document.getElementById("topVault").textContent = `Vault: ${s.knowledge.total_documents} docs`;
+    document.getElementById("offlineBadge").textContent = s.offline_mode ? "100% OFFLINE MODE" : "ONLINE MODE";
+    document.getElementById("sidebarRam").textContent = `RAM: ${s.system.ram_used_gb} GB (${s.system.ram_percent}%) | Swap: ${s.system.swap_used_gb} GB`;
+    document.getElementById("sidebarModel").textContent = `Engine: ${s.active_model}`;
+    const topOllama = document.getElementById("topOllama");
+    if (topOllama) topOllama.textContent = s.airllm_ready ? "AirLLM: Ready (MLX)" : "AirLLM: Setup Needed";
+    const topRam = document.getElementById("topRam");
+    if (topRam) topRam.textContent = `RAM: ${s.system.ram_percent}%`;
+    const topVault = document.getElementById("topVault");
+    if (topVault) topVault.textContent = `Vault: ${s.knowledge.total_documents} docs`;
 
-    document.getElementById("dashModel").textContent = s.active_model;
-    document.getElementById("dashRam").textContent = `${s.system.ram_used_gb} / ${s.system.ram_total_gb} GB`;
-    document.getElementById("dashDocs").textContent = `${s.knowledge.total_documents} docs (${s.knowledge.total_chunks} chunks)`;
-    document.getElementById("dashFiles").textContent = s.generated_files_count;
+    const dashModel = document.getElementById("dashModel");
+    if (dashModel) dashModel.textContent = s.active_model;
+    const dashRam = document.getElementById("dashRam");
+    if (dashRam) dashRam.textContent = `${s.system.ram_used_gb} GB (${s.system.memory_pressure}) • Swap ${s.system.swap_used_gb} GB`;
+    const ssdEl = document.getElementById("dashSsd");
+    if (ssdEl) ssdEl.textContent = `${s.system.disk_free_gb} GB free`;
+    const dashDocs = document.getElementById("dashDocs");
+    if (dashDocs) dashDocs.textContent = `${s.knowledge.total_documents} docs (${s.knowledge.total_chunks} chunks)`;
+    const dashFiles = document.getElementById("dashFiles");
+    if (dashFiles) dashFiles.textContent = s.generated_files_count;
 
     const sel = document.getElementById("settingsModelSelect");
-    const installed = s.installed_models.length ? s.installed_models : [s.active_model];
-    sel.innerHTML = installed.map((m) => `<option value="${m}" ${m === s.active_model ? "selected" : ""}>${m}</option>`).join("");
+    if (sel) {
+      const installed = s.installed_models.length ? s.installed_models : [s.active_model];
+      sel.innerHTML = installed.map((m) => `<option value="${escapeHtml(m)}" ${m === s.active_model ? "selected" : ""}>${escapeHtml(m)}</option>`).join("");
+    }
 
     loadRecentFiles();
+    loadOfflineDoctor();
   } catch (e) {
     console.error("Status error:", e);
   }
+}
+
+async function loadOfflineDoctor() {
+  try {
+    const d = await api("/api/offline/doctor");
+    const badge = document.getElementById("doctorBadge");
+    if (badge) {
+      badge.textContent = d.all_ok ? "FINALS READY (10/10 OK)" : `ATTENTION: ${d.resource_status}`;
+    }
+    const grid = document.getElementById("doctorChecksGrid");
+    if (grid) {
+      const labels = {
+        offline_mode_enforced: "Offline Mode Enforced",
+        hf_offline_env: "HF Offline Env",
+        local_embeddings_ready: "Local bge-small Embeddings",
+        airllm_mlx_ready: "AirLLM 4.0.1 (MLX)",
+        powerpoint_mcp_ready: "PowerPoint MCP (stdio)",
+        tesseract_installed: "Tesseract OCR",
+        ram_16gb_ok: "16 GB RAM Headroom",
+        swap_ok: "Swap < 4 GB Cap",
+        ssd_512gb_ok: "512 GB SSD >= 50 GB Free",
+      };
+      grid.innerHTML = Object.entries(labels).map(([k, lbl]) => {
+        const ok = Boolean(d.checks[k]);
+        return `<div style="display:flex; justify-content:space-between; align-items:center; background:var(--bg); border:1px solid var(--border); padding:8px 10px; border-radius:8px; font-size:12.5px;">
+          <span>${escapeHtml(lbl)}</span>
+          <span class="chip" style="color:${ok ? "var(--accent)" : "var(--danger)"};">${ok ? "PASS" : "FAIL"}</span>
+        </div>`;
+      }).join("");
+    }
+  } catch (e) {}
+}
+
+async function runOptimizeNow() {
+  const st = document.getElementById("dashActionStatus");
+  if (st) st.textContent = "Optimizing RAM & purging temp files...";
+  try {
+    const res = await api("/api/system/optimize", { method: "POST" });
+    if (st) st.textContent = `Optimized (removed ${res.removed_temp_files} temp files, RAM ${res.system.ram_percent}%).`;
+    refreshStatus();
+  } catch (e) { if (st) st.textContent = `Error: ${e.message}`; }
+}
+
+async function testPowerpointMcp() {
+  const st = document.getElementById("dashActionStatus");
+  if (st) st.textContent = "Testing offline PowerPoint MCP...";
+  try {
+    const res = await api("/api/mcp/call", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ server_name: "powerpoint-mcp", tool_name: "pptx_list_decks", arguments: {} }),
+    });
+    const parsed = JSON.parse(res.result.content[0].text);
+    if (st) st.textContent = `PowerPoint MCP OK (${parsed.count} .pptx decks found).`;
+  } catch (e) { if (st) st.textContent = `MCP Error: ${e.message}`; }
 }
 
 async function loadRecentFiles() {
@@ -225,15 +292,14 @@ async function sendAskV() {
   box.scrollTop = box.scrollHeight;
 
   try {
-    const backend = document.getElementById("askBackendSelect").value;
     const airllmPath = document.getElementById("askAirllmPath").value.trim();
     const payload = {
       message: msg,
       conversation_id: currentConvId,
-      backend,
+      backend: "airllm",
       use_rag: document.getElementById("askUseRag").checked,
     };
-    if (backend === "airllm" && airllmPath) payload.model = airllmPath;
+    if (airllmPath) payload.model = airllmPath;
     const res = await api("/api/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -241,7 +307,7 @@ async function sendAskV() {
     });
     currentConvId = res.conversation_id;
     const cites = res.citations.length ? `\n\nSources: ${res.citations.map((c) => `${c.filename} (p.${c.page_number})`).join(", ")}` : "";
-    thinking.textContent = `${res.reply}${cites}\n\n[${res.backend || backend} • ${res.model} • ${res.tokens_per_sec} tok/s]`;
+    thinking.textContent = `${res.reply}${cites}\n\n[${res.backend || "airllm"} • ${res.model} • ${res.tokens_per_sec} tok/s]`;
   } catch (e) {
     thinking.textContent = `Error: ${e.message}`;
   }
@@ -631,3 +697,32 @@ loadVaultDocs();
 loadAdapters();
 loadHubOverview();
 loadAirllmStatus();
+
+async function runNecBattlePack() {
+  const out = document.getElementById("necOutput");
+  const prompt = (document.getElementById("necPrompt").value || "").trim() || "Campus E-Cell activation & venture growth plan";
+  const sel = document.getElementById("necCaseSelect");
+  const title = sel && sel.selectedOptions.length ? sel.selectedOptions[0].text : "NEC Venture Battle Pack";
+  if (out) out.innerHTML = "Building 1-Click Battle Pack (RAG + Finance XLSX + PPTX + Judge Q&A)...";
+  try {
+    const res = await api("/api/nec/battle-pack", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, prompt, track: "advanced" }),
+    });
+    const qaHtml = (res.qa_rebuttals || []).map((item) => `<li><strong>${item.q}</strong><br/>${item.a}</li>`).join("");
+    if (out) {
+      out.innerHTML = `<h3>Battle Pack Ready: ${res.title}</h3>
+        <p class="mt-12">
+          <a href="/api/outputs/download?path=${encodeURIComponent(res.pptx_path)}">[Download PPTX (${res.slide_count} slides)]</a> &nbsp;
+          <a href="/api/outputs/download?path=${encodeURIComponent(res.xlsx_path)}">[Download Financial XLSX]</a>
+        </p>
+        <p class="mt-12">Vault citations used: <strong>${res.citations_used}</strong></p>
+        <h4 class="mt-12">Rapid-Fire Judge Q&amp;A</h4>
+        <ul>${qaHtml}</ul>`;
+    }
+    if (typeof loadRecentFiles === "function") loadRecentFiles();
+  } catch (e) {
+    if (out) out.innerHTML = `Error: ${e.message}`;
+  }
+}

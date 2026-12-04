@@ -1,0 +1,1203 @@
+=== FILE: inference/base.py ===
+"""Common inference backend interface for V Business Intelligence."""
+from abc import ABC, abstractmethod
+from typing import Any, Dict, List, Optional
+
+
+class InferenceBackend(ABC):
+    """Abstract interface for local inference backends (Ollama default, AirLLM optional)."""
+
+    name: str = "base"
+
+    @abstractmethod
+    def is_available(self) -> bool:
+        """Return True if the backend runtime/dependencies are available locally."""
+
+    @abstractmethod
+    def check_model_compatibility(self, model: str) -> tuple[bool, str]:
+        """Validate whether `model` is supported on the current OS/hardware/offline state."""
+
+    @abstractmethod
+    def generate(
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        system: Optional[str] = None,
+        num_ctx: Optional[int] = None,
+        temperature: float = 0.3,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Generate a completion synchronously."""
+
+    @abstractmethod
+    def chat(
+        self,
+        messages: List[Dict[str, str]],
+        model: Optional[str] = None,
+        num_ctx: Optional[int] = None,
+        temperature: float = 0.3,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Generate a chat response synchronously."""
+
+
+=== FILE: inference/engine_router.py ===
+"""Inference engine router: Ollama & MLX-LM are primary local backends; AirLLM is optional 70B batch fallback."""
+from typing import Any, Dict, List, Optional
+
+from core.config import settings
+from inference.airllm_adapter import AirLLMAdapter, AirLLMError, airllm_adapter
+from inference.mlx_client import MLXClient, MLXInferenceError, mlx_client
+from inference.ollama_client import OllamaClient, ollama_client
+
+
+class InferenceRouter:
+    """Selects between Ollama (default), native MLX-LM, and optional AirLLM with automatic fallback."""
+
+    def __init__(
+        self,
+        ollama: Optional[OllamaClient] = None,
+        mlx: Optional[MLXClient] = None,
+        airllm: Optional[AirLLMAdapter] = None,
+    ) -> None:
+        self.ollama = ollama or ollama_client
+        self.mlx = mlx or mlx_client
+        self.airllm = airllm or airllm_adapter
+
+    def list_backends(self) -> Dict[str, Any]:
+        return {
+            "default": "airllm",
+            "airllm": {
+                "available": self.airllm.is_available(),
+                "local_models": self.airllm.list_local_models(),
+                "macos_supported_architectures": ["LlamaForCausalLM", "MistralForCausalLM"],
+            },
+        }
+
+    def generate(
+        self,
+        prompt: str,
+        backend: str = "airllm",
+        model: Optional[str] = None,
+        fallback_to_ollama: bool = False,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        if backend == "airllm" or not fallback_to_ollama:
+            try:
+                self.mlx.unload()
+                self.ollama.unload_all_models()
+                res = self.airllm.generate(prompt=prompt, model=model, **kwargs)
+                res["fallback_used"] = False
+                return res
+            except (AirLLMError, Exception) as exc:
+                if not fallback_to_ollama:
+                    raise
+                res = self.ollama.generate(prompt=prompt, model=settings.DEFAULT_MODEL, **kwargs)
+                res["backend"] = "ollama"
+                res["fallback_used"] = True
+                res["fallback_reason"] = str(exc)
+                return res
+
+        res = self.ollama.generate(prompt=prompt, model=model, **kwargs)
+        res["backend"] = "ollama"
+        res["fallback_used"] = False
+        return res
+
+    def chat(
+        self,
+        messages: List[Dict[str, str]],
+        backend: str = "ollama",
+        model: Optional[str] = None,
+        fallback_to_ollama: bool = True,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        if backend == "airllm":
+            try:
+                self.ollama.unload_all_models()
+                res = self.airllm.chat(messages=messages, model=model, **kwargs)
+                res["fallback_used"] = False
+                return res
+            except (AirLLMError, Exception) as exc:
+                if not fallback_to_ollama:
+                    raise
+                fallback_model = settings.DEFAULT_MODEL
+                res = self.ollama.chat(messages=messages, model=fallback_model, **kwargs)
+                res["backend"] = "ollama"
+                res["fallback_used"] = True
+                res["fallback_reason"] = str(exc)
+                return res
+
+        res = self.ollama.chat(messages=messages, model=model, **kwargs)
+        res["backend"] = "ollama"
+        res["fallback_used"] = False
+        return res
+
+
+inference_router = InferenceRouter()
+
+
+=== FILE: inference/airllm_adapter.py ===
+"""Optional experimental AirLLM adapter isolated via dedicated .venv_airllm."""
+import json
+import os
+import platform
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.config import settings
+from core.resource_manager import resource_manager
+from inference.base import InferenceBackend
+
+
+# Official AirLLM macOS restriction (airllm/auto_model.py):
+# On macOS, AirLLM routes exclusively through AirLLMLlamaMlx.
+AIRLLM_MACOS_SUPPORTED_ARCHS = {"LlamaForCausalLM", "MistralForCausalLM"}
+UNSUPPORTED_MACOS_HINTS = ("qwen", "chatglm", "baichuan", "internlm", "kimi", "deepseek", "gemma", "phi")
+
+
+class AirLLMError(RuntimeError):
+    """Raised when AirLLM is unavailable, incompatible, or fails inference."""
+
+
+class AirLLMAdapter(InferenceBackend):
+    """Isolated subprocess adapter for AirLLM (never modifies VBI's main .venv)."""
+
+    name = "airllm"
+
+    def __init__(self, venv_python: Optional[Path] = None) -> None:
+        self.venv_python = venv_python or (settings.BASE_DIR / ".venv_airllm" / "bin" / "python")
+
+    def is_available(self) -> bool:
+        if not self.venv_python.exists():
+            return False
+        try:
+            proc = subprocess.run(
+                [str(self.venv_python), "-c", "import airllm; print('ok')"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            return proc.returncode == 0 and "ok" in proc.stdout
+        except Exception:
+            return False
+
+    def check_model_compatibility(self, model: str) -> tuple[bool, str]:
+        if not model or not model.strip():
+            return False, "No AirLLM model path or identifier provided."
+
+        model_path = Path(model).expanduser()
+        is_mac = platform.system() == "Darwin"
+
+        # 1. Offline mode guard: do not allow remote HF downloads when offline
+        if settings.OFFLINE_MODE and not settings.ALLOW_EXTERNAL_NETWORK and not model_path.exists():
+            return (
+                False,
+                f"Offline mode active: local AirLLM model directory not found at '{model}'. "
+                "Automatic HuggingFace downloads are disabled.",
+            )
+
+        # 2. Inspect config.json if local path exists
+        if model_path.exists() and (model_path / "config.json").exists():
+            try:
+                cfg = json.loads((model_path / "config.json").read_text(encoding="utf-8"))
+                archs = cfg.get("architectures") or []
+                arch = archs[0] if archs else ""
+                if is_mac and arch and arch not in AIRLLM_MACOS_SUPPORTED_ARCHS:
+                    return (
+                        False,
+                        f"Architecture '{arch}' is not supported by AirLLM on macOS. "
+                        f"AirLLM's MLX macOS backend only supports: {', '.join(sorted(AIRLLM_MACOS_SUPPORTED_ARCHS))}.",
+                    )
+            except Exception as exc:
+                return False, f"Failed to read model config.json: {exc}"
+        elif is_mac:
+            lowered = model.lower()
+            if any(hint in lowered for hint in UNSUPPORTED_MACOS_HINTS):
+                return (
+                    False,
+                    f"Model '{model}' appears to use an unsupported architecture on macOS. "
+                    f"AirLLM on macOS only supports {', '.join(sorted(AIRLLM_MACOS_SUPPORTED_ARCHS))}.",
+                )
+
+        # 3. Resource & disk guard
+        ok, msg = resource_manager.check_can_run(required_free_gb=1.5)
+        if not ok:
+            return False, f"Insufficient system resources for AirLLM: {msg}"
+
+        return True, "Compatible"
+
+    def generate(
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        system: Optional[str] = None,
+        num_ctx: Optional[int] = None,
+        temperature: float = 0.3,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        if not self.is_available():
+            raise AirLLMError("AirLLM isolated environment (.venv_airllm) is not installed or unavailable.")
+        if not model:
+            raise AirLLMError("AirLLM requires an explicit local Llama/Mistral model path.")
+
+        compat, reason = self.check_model_compatibility(model)
+        if not compat:
+            raise AirLLMError(reason)
+
+        full_prompt = f"{system}\n\n{prompt}" if system else prompt
+        max_new_tokens = int(kwargs.get("max_new_tokens", 128))
+        ram_before = resource_manager.get_system_stats()["ram_used_gb"]
+        t0 = time.perf_counter()
+
+        runner_code = (
+            "import json, sys\n"
+            "from airllm import AutoModel\n"
+            "req = json.loads(sys.stdin.read())\n"
+            "m = AutoModel.from_pretrained(req['model'])\n"
+            "toks = m.tokenizer([req['prompt']], return_tensors='np', truncation=True, max_length=req['max_len'])\n"
+            "out = m.generate(toks['input_ids'], temperature=req.get('temperature', 0.2), max_new_tokens=req['max_new'])\n"
+            "txt = out if isinstance(out, str) else m.tokenizer.decode(out.sequences[0], skip_special_tokens=True)\n"
+            "print(json.dumps({'text': txt}))\n"
+        )
+        env = os.environ.copy()
+        if settings.OFFLINE_MODE and not settings.ALLOW_EXTERNAL_NETWORK:
+            env["HF_HUB_OFFLINE"] = "1"
+            env["TRANSFORMERS_OFFLINE"] = "1"
+
+        payload = json.dumps({
+            "model": model,
+            "prompt": full_prompt,
+            "max_len": min(num_ctx or 512, 2048),
+            "max_new": max_new_tokens,
+            "temperature": temperature,
+        })
+        proc = subprocess.run(
+            [str(self.venv_python), "-c", runner_code],
+            input=payload,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=300,
+        )
+        if proc.returncode != 0:
+            raise AirLLMError(f"AirLLM subprocess failed: {proc.stderr[-600:] or proc.stdout[-400:]}")
+
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        elapsed = round(time.perf_counter() - t0, 2)
+        ram_after = resource_manager.get_system_stats()["ram_used_gb"]
+        return {
+            "backend": "airllm",
+            "model": model,
+            "response": data.get("text", ""),
+            "wall_time_sec": elapsed,
+            "ram_before_gb": ram_before,
+            "ram_after_gb": ram_after,
+        }
+
+    def list_local_models(self) -> List[Dict[str, Any]]:
+        """List locally downloaded AirLLM model directories under models/airllm/."""
+        airllm_dir = settings.MODELS_DIR / "airllm"
+        if not airllm_dir.exists():
+            return []
+        out: List[Dict[str, Any]] = []
+        for p in sorted(airllm_dir.iterdir()):
+            if p.is_dir():
+                size_bytes = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+                out.append({
+                    "name": p.name,
+                    "path": str(p),
+                    "size_gb": round(size_bytes / (1024 ** 3), 2),
+                    "has_config": (p / "config.json").exists(),
+                })
+        return out
+
+    def download_model(self, repo_id: str) -> Dict[str, Any]:
+        """Download a HuggingFace model into models/airllm/ using .venv_airllm."""
+        if not self.is_available():
+            raise AirLLMError("AirLLM environment (.venv_airllm) is not installed.")
+        clean_id = repo_id.strip()
+        if not clean_id or "/" not in clean_id:
+            raise AirLLMError("Provide a valid HuggingFace repo ID like 'mistralai/Mistral-7B-Instruct-v0.3'.")
+        ok, msg = resource_manager.check_can_run(required_free_gb=1.0)
+        if not ok:
+            raise AirLLMError(f"Resource check failed: {msg}")
+
+        target_dir = settings.MODELS_DIR / "airllm" / clean_id.replace("/", "--")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dl_code = (
+            "import sys\n"
+            "from huggingface_hub import snapshot_download\n"
+            "repo_id, local_dir = sys.argv[1], sys.argv[2]\n"
+            "path = snapshot_download(repo_id=repo_id, local_dir=local_dir)\n"
+            "print(path)\n"
+        )
+        env = os.environ.copy()
+        env.pop("HF_HUB_OFFLINE", None)
+        env.pop("TRANSFORMERS_OFFLINE", None)
+        proc = subprocess.run(
+            [str(self.venv_python), "-c", dl_code, clean_id, str(target_dir)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=1800,
+        )
+        if proc.returncode != 0:
+            raise AirLLMError(f"Download failed: {proc.stderr[-600:] or proc.stdout[-400:]}")
+        return {"status": "downloaded", "repo_id": clean_id, "local_path": str(target_dir)}
+
+    def chat(
+        self,
+        messages: List[Dict[str, str]],
+        model: Optional[str] = None,
+        num_ctx: Optional[int] = None,
+        temperature: float = 0.3,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        prompt = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages) + "\nASSISTANT:"
+        res = self.generate(prompt=prompt, model=model, num_ctx=num_ctx, temperature=temperature, **kwargs)
+        res["message"] = res.get("response", "")
+        return res
+
+
+airllm_adapter = AirLLMAdapter()
+
+
+=== FILE: inference/mlx_client.py ===
+"""Native Apple Silicon MLX-LM inference client (primary fast local runner alongside Ollama)."""
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.config import settings
+from core.resource_manager import resource_manager
+from inference.base import InferenceBackend
+
+
+class MLXInferenceError(RuntimeError):
+    """Raised when MLX-LM inference fails or no local MLX model is available."""
+
+
+class MLXClient(InferenceBackend):
+    """Fast native Apple Silicon Metal inference via mlx-lm (4-bit models at 35-60 tok/s)."""
+
+    name = "mlx"
+
+    def __init__(self) -> None:
+        self._loaded_model_id: Optional[str] = None
+        self._model = None
+        self._tokenizer = None
+
+    def is_available(self) -> bool:
+        try:
+            import mlx.core  # noqa: F401
+            import mlx_lm  # noqa: F401
+            return True
+        except Exception:
+            return False
+
+    def list_local_models(self) -> List[Dict[str, Any]]:
+        """List locally cached MLX model directories under models/mlx/."""
+        mlx_dir = settings.MLX_MODELS_DIR
+        if not mlx_dir.exists():
+            return []
+        out: List[Dict[str, Any]] = []
+        for p in sorted(mlx_dir.iterdir()):
+            if p.is_dir() and not p.name.startswith("adapter_") and (p / "config.json").exists():
+                out.append({"name": p.name, "path": str(p)})
+        return out
+
+    def check_model_compatibility(self, model: str) -> tuple[bool, str]:
+        if not self.is_available():
+            return False, "mlx / mlx-lm not installed."
+        p = Path(model).expanduser()
+        if settings.OFFLINE_MODE and not settings.ALLOW_EXTERNAL_NETWORK and not p.exists():
+            return False, f"Offline mode active: local MLX model directory not found at '{model}'."
+        ok, msg = resource_manager.check_can_run(required_free_gb=1.5)
+        if not ok:
+            return False, msg
+        return True, "Compatible"
+
+    def unload(self) -> None:
+        self._model = None
+        self._tokenizer = None
+        self._loaded_model_id = None
+
+    def _ensure_loaded(self, model_path: str) -> None:
+        if self._loaded_model_id == model_path and self._model is not None:
+            return
+        from mlx_lm import load
+        self.unload()
+        self._model, self._tokenizer = load(model_path)
+        self._loaded_model_id = model_path
+
+    def generate(
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        system: Optional[str] = None,
+        num_ctx: Optional[int] = None,
+        temperature: float = 0.3,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        if not model:
+            local = self.list_local_models()
+            if not local:
+                raise MLXInferenceError("No local MLX model found in models/mlx/.")
+            model = local[0]["path"]
+
+        ok, reason = self.check_model_compatibility(model)
+        if not ok:
+            raise MLXInferenceError(reason)
+
+        from mlx_lm import generate as mlx_generate
+
+        self._ensure_loaded(model)
+        full_prompt = f"{system}\n\n{prompt}" if system else prompt
+        if hasattr(self._tokenizer, "apply_chat_template"):
+            msgs = []
+            if system:
+                msgs.append({"role": "system", "content": system})
+            msgs.append({"role": "user", "content": prompt})
+            try:
+                full_prompt = self._tokenizer.apply_chat_template(
+                    msgs, tokenize=False, add_generation_prompt=True
+                )
+            except Exception:
+                pass
+
+        max_tokens = int(kwargs.get("max_tokens", 512))
+        t0 = time.perf_counter()
+        text = mlx_generate(
+            self._model,
+            self._tokenizer,
+            prompt=full_prompt,
+            max_tokens=max_tokens,
+            verbose=False,
+        )
+        elapsed = round(time.perf_counter() - t0, 2)
+        return {
+            "backend": "mlx",
+            "model": model,
+            "response": text,
+            "wall_time_sec": elapsed,
+            "tokens_per_sec": round(len(text.split()) * 1.3 / max(elapsed, 0.01), 2),
+        }
+
+    def chat(
+        self,
+        messages: List[Dict[str, str]],
+        model: Optional[str] = None,
+        num_ctx: Optional[int] = None,
+        temperature: float = 0.3,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        prompt = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages)
+        res = self.generate(prompt=prompt, model=model, num_ctx=num_ctx, temperature=temperature, **kwargs)
+        res["message"] = res.get("response", "")
+        return res
+
+
+mlx_client = MLXClient()
+
+
+=== FILE: inference/ollama_client.py ===
+import time
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from core.config import settings
+from core.resource_manager import is_local_url, resource_manager
+
+
+class OllamaOfflineError(RuntimeError):
+    """Raised when Ollama is unreachable or a non-local URL is configured."""
+
+
+class OllamaClient:
+    """Strictly local Ollama client (no cloud fallback, no API keys)."""
+
+    def __init__(self, base_url: Optional[str] = None) -> None:
+        self.base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+        if not is_local_url(self.base_url):
+            raise OllamaOfflineError(
+                f"Blocked non-local inference URL '{self.base_url}'. Offline mode permits localhost only."
+            )
+
+    def is_healthy(self) -> bool:
+        try:
+            with httpx.Client(timeout=3.0) as client:
+                resp = client.get(f"{self.base_url}/api/tags")
+                return resp.status_code == 200
+        except Exception:
+            return False
+
+    def list_models(self) -> List[Dict[str, Any]]:
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                resp = client.get(f"{self.base_url}/api/tags")
+                resp.raise_for_status()
+                return resp.json().get("models", [])
+        except Exception:
+            return []
+
+    def get_running_models(self) -> List[Dict[str, Any]]:
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                resp = client.get(f"{self.base_url}/api/ps")
+                resp.raise_for_status()
+                return resp.json().get("models", [])
+        except Exception:
+            return []
+
+    def unload_model(self, model: str) -> bool:
+        """Unload a model from Ollama unified memory immediately."""
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    f"{self.base_url}/api/generate",
+                    json={"model": model, "prompt": "", "keep_alive": 0},
+                )
+                return resp.status_code == 200
+        except Exception:
+            return False
+
+    def unload_all_models(self) -> None:
+        for m in self.get_running_models():
+            name = m.get("name") or m.get("model")
+            if name:
+                self.unload_model(name)
+
+    def _ensure_single_model_loaded(self, target_model: str) -> None:
+        """Unload any other Ollama model before loading target_model to protect 16 GB unified memory."""
+        for m in self.get_running_models():
+            name = m.get("name") or m.get("model")
+            if name and not name.startswith(target_model):
+                self.unload_model(name)
+
+    def _resolve_model(self, requested: Optional[str]) -> str:
+        target = requested or settings.DEFAULT_MODEL
+        installed = [m.get("name") or m.get("model") for m in self.list_models()]
+        installed = [n for n in installed if n]
+        if not installed:
+            return target
+        if any(n == target or n.startswith(f"{target}:") for n in installed):
+            return target
+        return installed[0]
+
+    def generate(
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        system: Optional[str] = None,
+        num_ctx: Optional[int] = None,
+        temperature: float = 0.3,
+        json_mode: bool = False,
+        think: bool = False,
+    ) -> Dict[str, Any]:
+        target_model = self._resolve_model(model)
+        self._ensure_single_model_loaded(target_model)
+        ok, msg = resource_manager.check_can_run(required_free_gb=0.5)
+        if not ok:
+            raise OllamaOfflineError(f"Resource check failed: {msg}")
+        ctx = min(num_ctx or settings.DEFAULT_NUM_CTX, settings.MAX_NUM_CTX)
+
+        payload: Dict[str, Any] = {
+            "model": target_model,
+            "prompt": prompt,
+            "stream": False,
+            "think": think,
+            "options": {
+                "num_ctx": ctx,
+                "temperature": temperature,
+            },
+        }
+        if system:
+            payload["system"] = system
+        if json_mode:
+            payload["format"] = "json"
+
+        try:
+            with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS) as client:
+                resp = client.post(f"{self.base_url}/api/generate", json=payload)
+                if resp.status_code == 500 and json_mode:
+                    payload.pop("format", None)
+                    resp = client.post(f"{self.base_url}/api/generate", json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+                eval_count = data.get("eval_count", 0)
+                eval_ns = data.get("eval_duration", 1)
+                tok_per_sec = round(eval_count / (eval_ns / 1e9), 2) if eval_ns else 0.0
+                return {
+                    "model": target_model,
+                    "response": data.get("response", ""),
+                    "eval_count": eval_count,
+                    "prompt_eval_count": data.get("prompt_eval_count", 0),
+                    "tokens_per_sec": tok_per_sec,
+                    "total_duration_sec": round(data.get("total_duration", 0) / 1e9, 2),
+                }
+        except httpx.HTTPError as exc:
+            raise OllamaOfflineError(f"Local Ollama inference failed for '{target_model}': {exc}") from exc
+
+    def chat(
+        self,
+        messages: List[Dict[str, str]],
+        model: Optional[str] = None,
+        num_ctx: Optional[int] = None,
+        temperature: float = 0.3,
+        think: bool = False,
+    ) -> Dict[str, Any]:
+        target_model = self._resolve_model(model)
+        self._ensure_single_model_loaded(target_model)
+        ok, msg = resource_manager.check_can_run(required_free_gb=0.5)
+        if not ok:
+            raise OllamaOfflineError(f"Resource check failed: {msg}")
+        ctx = min(num_ctx or settings.DEFAULT_NUM_CTX, settings.MAX_NUM_CTX)
+
+        payload = {
+            "model": target_model,
+            "messages": messages,
+            "stream": False,
+            "think": think,
+            "options": {
+                "num_ctx": ctx,
+                "temperature": temperature,
+            },
+        }
+        try:
+            with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS) as client:
+                resp = client.post(f"{self.base_url}/api/chat", json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+                eval_count = data.get("eval_count", 0)
+                eval_ns = data.get("eval_duration", 1)
+                tok_per_sec = round(eval_count / (eval_ns / 1e9), 2) if eval_ns else 0.0
+                return {
+                    "model": target_model,
+                    "message": data.get("message", {}).get("content", ""),
+                    "eval_count": eval_count,
+                    "tokens_per_sec": tok_per_sec,
+                    "total_duration_sec": round(data.get("total_duration", 0) / 1e9, 2),
+                }
+        except httpx.HTTPError as exc:
+            raise OllamaOfflineError(f"Local Ollama chat failed for '{target_model}': {exc}") from exc
+
+    def benchmark_model(self, model: str, num_ctx: int = 8192) -> Dict[str, Any]:
+        """Run a standardized business-reasoning benchmark on a local Ollama model."""
+        prompt = (
+            "In 4 concise bullet points, explain how a B2B SaaS startup should calculate "
+            "LTV:CAC ratio and payback period, and what healthy benchmarks look like."
+        )
+        ram_before = resource_manager.get_system_stats()["ram_used_gb"]
+        t0 = time.perf_counter()
+        result = self.generate(prompt=prompt, model=model, num_ctx=num_ctx, temperature=0.2)
+        elapsed = round(time.perf_counter() - t0, 2)
+        ram_after = resource_manager.get_system_stats()["ram_used_gb"]
+        return {
+            "model": model,
+            "num_ctx": num_ctx,
+            "tokens_generated": result["eval_count"],
+            "tokens_per_sec": result["tokens_per_sec"],
+            "wall_time_sec": elapsed,
+            "ram_before_gb": ram_before,
+            "ram_after_gb": ram_after,
+            "sample_output_preview": result["response"][:200],
+        }
+
+
+ollama_client = OllamaClient()
+
+
+=== FILE: retrieval/engine.py ===
+import re
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import chromadb
+from chromadb.config import Settings as ChromaSettings
+from rank_bm25 import BM25Okapi
+from sentence_transformers import SentenceTransformer
+
+# Silence ChromaDB 0.5.23 + posthog 8.x signature mismatch & enforce zero telemetry offline
+try:
+    import chromadb.telemetry.product.posthog as _chroma_posthog
+    _chroma_posthog.Posthog.capture = lambda self, *args, **kwargs: None
+except Exception:
+    pass
+
+from core.config import settings
+from core.database import db
+from core.resource_manager import apply_offline_environment
+from document_processing.extractor import SUPPORTED_EXTENSIONS, extract_document
+from knowledge.chunker import chunk_document
+
+
+def _tokenize(text: str) -> List[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+class HybridRetrievalEngine:
+    """Persistent local vector + BM25 hybrid retrieval engine."""
+
+    COLLECTION_NAME = "vbi_business_knowledge"
+
+    def __init__(self) -> None:
+        apply_offline_environment()
+        self._embedder: Optional[SentenceTransformer] = None
+        self._reranker = None
+        self._reranker_checked = False
+        settings.CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+        self._client = chromadb.PersistentClient(
+            path=str(settings.CHROMA_DIR),
+            settings=ChromaSettings(anonymized_telemetry=False),
+        )
+        self._collection = self._client.get_or_create_collection(
+            name=self.COLLECTION_NAME,
+            metadata={"hnsw:space": "cosine"},
+        )
+        self._bm25: Optional[BM25Okapi] = None
+        self._bm25_ids: List[str] = []
+        self._bm25_docs: List[str] = []
+        self._bm25_metas: List[Dict[str, Any]] = []
+        self._rebuild_bm25_index()
+
+    @property
+    def embedder(self) -> SentenceTransformer:
+        if self._embedder is None:
+            local_path = settings.EMBEDDING_LOCAL_PATH
+            if local_path.exists():
+                self._embedder = SentenceTransformer(str(local_path), local_files_only=True)
+            else:
+                self._embedder = SentenceTransformer(settings.EMBEDDING_MODEL_NAME)
+        return self._embedder
+
+    def _rebuild_bm25_index(self) -> None:
+        count = self._collection.count()
+        if count == 0:
+            self._bm25 = None
+            self._bm25_ids = []
+            self._bm25_docs = []
+            self._bm25_metas = []
+            return
+        data = self._collection.get(include=["documents", "metadatas"])
+        self._bm25_ids = data.get("ids", [])
+        self._bm25_docs = data.get("documents", [])
+        self._bm25_metas = data.get("metadatas", [])
+        tokenized = [_tokenize(doc) for doc in self._bm25_docs]
+        self._bm25 = BM25Okapi(tokenized) if tokenized else None
+
+    def index_file(self, filepath: Path, category: str = "general", force: bool = False) -> Dict[str, Any]:
+        if not filepath.exists():
+            raise FileNotFoundError(f"File not found: {filepath}")
+        if filepath.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise ValueError(f"Unsupported file type: {filepath.suffix}")
+
+        extracted = extract_document(filepath)
+        existing = db.get_document_by_hash(extracted.file_hash)
+        if existing and not force:
+            return {"status": "duplicate", "document": existing}
+
+        doc_id = existing["id"] if existing else str(uuid.uuid4())
+        if existing and force:
+            self.delete_document(doc_id)
+
+        chunks = chunk_document(extracted, doc_id=doc_id, category=category)
+        if not chunks:
+            return {"status": "empty", "filename": extracted.filename}
+
+        texts = [c.text for c in chunks]
+        embeddings = self.embedder.encode(texts, normalize_embeddings=True).tolist()
+        ids = [c.chunk_id for c in chunks]
+        metadatas = [
+            {
+                "doc_id": c.doc_id,
+                "filename": c.filename,
+                "category": c.category,
+                "page_number": c.page_number,
+                "chunk_index": c.chunk_index,
+            }
+            for c in chunks
+        ]
+
+        self._collection.upsert(ids=ids, documents=texts, embeddings=embeddings, metadatas=metadatas)
+
+        doc_record = {
+            "id": doc_id,
+            "filename": extracted.filename,
+            "filepath": extracted.filepath,
+            "file_hash": extracted.file_hash,
+            "file_type": extracted.file_type,
+            "category": category,
+            "page_count": len(extracted.pages),
+            "chunk_count": len(chunks),
+            "ocr_used": 1 if extracted.ocr_used else 0,
+            "indexed_at": datetime.now(timezone.utc).isoformat(),
+            "status": "indexed",
+        }
+        db.upsert_document(doc_record)
+        self._rebuild_bm25_index()
+        return {"status": "indexed", "document": doc_record}
+
+    def index_directory(self, directory: Path, default_category: str = "knowledge_library") -> Dict[str, Any]:
+        results = {"indexed": 0, "duplicates": 0, "errors": []}
+        if not directory.exists():
+            return results
+        for path in sorted(directory.rglob("*")):
+            if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS:
+                category = path.parent.name if path.parent != directory else default_category
+                try:
+                    res = self.index_file(path, category=category)
+                    if res["status"] == "indexed":
+                        results["indexed"] += 1
+                    elif res["status"] == "duplicate":
+                        results["duplicates"] += 1
+                except Exception as exc:
+                    results["errors"].append({"file": str(path), "error": str(exc)})
+        return results
+
+    def delete_document(self, doc_id: str) -> None:
+        self._collection.delete(where={"doc_id": doc_id})
+        db.delete_document(doc_id)
+        self._rebuild_bm25_index()
+
+    def search(
+        self,
+        query: str,
+        top_k: int = 6,
+        category: Optional[str] = None,
+        semantic_weight: float = 0.65,
+    ) -> List[Dict[str, Any]]:
+        total_chunks = self._collection.count()
+        if total_chunks == 0 or not query.strip():
+            return []
+
+        n_candidates = min(max(top_k * 3, 12), total_chunks)
+        query_emb = self.embedder.encode([query], normalize_embeddings=True).tolist()[0]
+        where_filter = {"category": category} if category else None
+
+        sem_res = self._collection.query(
+            query_embeddings=[query_emb],
+            n_results=n_candidates,
+            where=where_filter,
+            include=["documents", "metadatas", "distances"],
+        )
+
+        scores: Dict[str, Dict[str, Any]] = {}
+        sem_ids = sem_res.get("ids", [[]])[0]
+        sem_docs = sem_res.get("documents", [[]])[0]
+        sem_metas = sem_res.get("metadatas", [[]])[0]
+        sem_dists = sem_res.get("distances", [[]])[0]
+
+        for cid, doc, meta, dist in zip(sem_ids, sem_docs, sem_metas, sem_dists):
+            sim = max(0.0, 1.0 - float(dist))
+            scores[cid] = {
+                "chunk_id": cid,
+                "text": doc,
+                "metadata": meta,
+                "semantic_score": sim,
+                "keyword_score": 0.0,
+            }
+
+        # Keyword BM25 scoring
+        if self._bm25 is not None:
+            q_tokens = _tokenize(query)
+            if q_tokens:
+                bm25_raw = self._bm25.get_scores(q_tokens)
+                max_bm25 = max(bm25_raw) if len(bm25_raw) > 0 else 0.0
+                if max_bm25 > 0:
+                    ranked_indices = sorted(range(len(bm25_raw)), key=lambda i: bm25_raw[i], reverse=True)[:n_candidates]
+                    for idx in ranked_indices:
+                        raw_val = float(bm25_raw[idx])
+                        if raw_val <= 0:
+                            continue
+                        meta = self._bm25_metas[idx]
+                        if category and meta.get("category") != category:
+                            continue
+                        cid = self._bm25_ids[idx]
+                        norm_kw = raw_val / max_bm25
+                        if cid not in scores:
+                            scores[cid] = {
+                                "chunk_id": cid,
+                                "text": self._bm25_docs[idx],
+                                "metadata": meta,
+                                "semantic_score": 0.0,
+                                "keyword_score": norm_kw,
+                            }
+                        else:
+                            scores[cid]["keyword_score"] = norm_kw
+
+        # Reciprocal Rank Fusion (RRF, k=60) + optional local CrossEncoder reranker
+        rrf_k = 60.0
+        sem_ranked = sorted(
+            scores.values(), key=lambda x: (-x["semantic_score"], x["chunk_id"])
+        )
+        kw_ranked = sorted(
+            [x for x in scores.values() if x["keyword_score"] > 0],
+            key=lambda x: (-x["keyword_score"], x["chunk_id"]),
+        )
+        sem_pos = {x["chunk_id"]: idx + 1 for idx, x in enumerate(sem_ranked) if x["semantic_score"] > 0}
+        kw_pos = {x["chunk_id"]: idx + 1 for idx, x in enumerate(kw_ranked)}
+
+        ranked = []
+        for item in scores.values():
+            cid = item["chunk_id"]
+            rrf_score = 0.0
+            if cid in sem_pos:
+                rrf_score += semantic_weight / (rrf_k + sem_pos[cid])
+            if cid in kw_pos:
+                rrf_score += (1.0 - semantic_weight) / (rrf_k + kw_pos[cid])
+            ranked.append(
+                {
+                    "chunk_id": cid,
+                    "text": item["text"],
+                    "filename": item["metadata"].get("filename", "unknown"),
+                    "page_number": item["metadata"].get("page_number", 1),
+                    "category": item["metadata"].get("category", "general"),
+                    "score": round(rrf_score * 100.0, 4),
+                    "semantic_score": round(item["semantic_score"], 4),
+                    "keyword_score": round(item["keyword_score"], 4),
+                }
+            )
+        ranked.sort(key=lambda x: (-x["score"], x["chunk_id"]))
+
+        # Optional local CrossEncoder reranking if cached locally
+        reranker_dir = settings.EMBEDDINGS_DIR / "bge-reranker-base"
+        if not self._reranker_checked:
+            self._reranker_checked = True
+            if reranker_dir.exists():
+                try:
+                    from sentence_transformers import CrossEncoder
+                    self._reranker = CrossEncoder(str(reranker_dir), local_files_only=True)
+                except Exception:
+                    self._reranker = None
+        if self._reranker is not None and ranked:
+            candidates = ranked[: min(len(ranked), max(top_k * 2, 10))]
+            pairs = [(query, c["text"]) for c in candidates]
+            rerank_scores = self._reranker.predict(pairs, batch_size=8)
+            for c, rs in zip(candidates, rerank_scores):
+                c["score"] = round(float(rs), 4)
+            candidates.sort(key=lambda x: (-x["score"], x["chunk_id"]))
+            return candidates[:top_k]
+
+        return ranked[:top_k]
+
+    def stats(self) -> Dict[str, Any]:
+        return {
+            "total_documents": len(db.list_documents()),
+            "total_chunks": self._collection.count(),
+            "embedding_model": settings.EMBEDDING_MODEL_NAME,
+            "local_embedding_ready": settings.EMBEDDING_LOCAL_PATH.exists(),
+        }
+
+
+retrieval_engine = HybridRetrievalEngine()
+
+
+=== FILE: knowledge/chunker.py ===
+from dataclasses import dataclass
+from typing import List
+
+from core.config import settings
+from document_processing.extractor import ExtractedDocument
+
+
+@dataclass
+class TextChunk:
+    chunk_id: str
+    doc_id: str
+    filename: str
+    category: str
+    page_number: int
+    chunk_index: int
+    text: str
+
+
+def chunk_text(text: str, chunk_size: int = settings.CHUNK_SIZE_CHARS, overlap: int = settings.CHUNK_OVERLAP_CHARS) -> List[str]:
+    """Split text into overlapping chunks preferring paragraph or sentence boundaries."""
+    text = text.strip()
+    if not text:
+        return []
+    if len(text) <= chunk_size:
+        return [text]
+
+    chunks: List[str] = []
+    start = 0
+    n = len(text)
+    while start < n:
+        end = min(start + chunk_size, n)
+        if end < n:
+            # Try to break on double newline, newline, or period
+            for sep in ("\n\n", "\n", ". ", " "):
+                pos = text.rfind(sep, start + int(chunk_size * 0.5), end)
+                if pos != -1:
+                    end = pos + len(sep)
+                    break
+        piece = text[start:end].strip()
+        if piece:
+            chunks.append(piece)
+        if end >= n:
+            break
+        start = max(end - overlap, start + 1)
+    return chunks
+
+
+def chunk_document(doc: ExtractedDocument, doc_id: str, category: str = "general") -> List[TextChunk]:
+    all_chunks: List[TextChunk] = []
+    idx = 0
+    for page in doc.pages:
+        pieces = chunk_text(page.text)
+        for piece in pieces:
+            all_chunks.append(
+                TextChunk(
+                    chunk_id=f"{doc_id}_c{idx}",
+                    doc_id=doc_id,
+                    filename=doc.filename,
+                    category=category,
+                    page_number=page.page_number,
+                    chunk_index=idx,
+                    text=piece,
+                )
+            )
+            idx += 1
+    return all_chunks
+
+
+=== FILE: document_processing/extractor.py ===
+import hashlib
+import io
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List
+
+import fitz  # PyMuPDF
+import openpyxl
+import pandas as pd
+import pytesseract
+from docx import Document as DocxDocument
+from PIL import Image
+
+
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".csv", ".xlsx"}
+
+
+@dataclass
+class ExtractedPage:
+    page_number: int
+    text: str
+    ocr_used: bool = False
+
+
+@dataclass
+class ExtractedDocument:
+    filename: str
+    filepath: str
+    file_hash: str
+    file_type: str
+    pages: List[ExtractedPage]
+    ocr_used: bool = False
+
+
+def compute_file_hash(filepath: Path) -> str:
+    h = hashlib.sha256()
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def extract_pdf(filepath: Path) -> List[ExtractedPage]:
+    pages: List[ExtractedPage] = []
+    with fitz.open(str(filepath)) as doc:
+        for idx, page in enumerate(doc, start=1):
+            text = (page.get_text("text") or "").strip()
+            ocr_used = False
+            if len(text) < 40:
+                # Scanned page fallback: render at 200 DPI and run Tesseract OCR
+                try:
+                    pix = page.get_pixmap(dpi=200)
+                    img = Image.open(io.BytesIO(pix.tobytes("png")))
+                    ocr_text = pytesseract.image_to_string(img).strip()
+                    if len(ocr_text) > len(text):
+                        text = ocr_text
+                        ocr_used = True
+                except Exception:
+                    pass
+            if text:
+                pages.append(ExtractedPage(page_number=idx, text=text, ocr_used=ocr_used))
+    return pages
+
+
+def extract_docx(filepath: Path) -> List[ExtractedPage]:
+    doc = DocxDocument(str(filepath))
+    parts: List[str] = []
+    for p in doc.paragraphs:
+        if p.text.strip():
+            parts.append(p.text.strip())
+    for table in doc.tables:
+        for row in table.rows:
+            row_txt = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+            if row_txt:
+                parts.append(row_txt)
+    full_text = "\n".join(parts)
+    return [ExtractedPage(page_number=1, text=full_text)] if full_text else []
+
+
+def extract_text_or_md(filepath: Path) -> List[ExtractedPage]:
+    text = filepath.read_text(encoding="utf-8", errors="replace").strip()
+    return [ExtractedPage(page_number=1, text=text)] if text else []
+
+
+def extract_csv(filepath: Path) -> List[ExtractedPage]:
+    df = pd.read_csv(filepath)
+    summary = f"Columns: {', '.join(map(str, df.columns))}\nRows: {len(df)}\n\n"
+    summary += df.head(200).to_string(index=False)
+    return [ExtractedPage(page_number=1, text=summary)]
+
+
+def extract_xlsx(filepath: Path) -> List[ExtractedPage]:
+    wb = openpyxl.load_workbook(filepath, data_only=True)
+    pages: List[ExtractedPage] = []
+    for idx, sheet_name in enumerate(wb.sheetnames, start=1):
+        ws = wb[sheet_name]
+        rows = []
+        for row in ws.iter_rows(values_only=True):
+            vals = [str(v) if v is not None else "" for v in row]
+            if any(vals):
+                rows.append(" | ".join(vals))
+        if rows:
+            pages.append(ExtractedPage(page_number=idx, text=f"[Sheet: {sheet_name}]\n" + "\n".join(rows[:300])))
+    return pages
+
+
+def extract_document(filepath: Path) -> ExtractedDocument:
+    ext = filepath.suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise ValueError(f"Unsupported file format: {ext}")
+
+    file_hash = compute_file_hash(filepath)
+    if ext == ".pdf":
+        pages = extract_pdf(filepath)
+    elif ext == ".docx":
+        pages = extract_docx(filepath)
+    elif ext in (".txt", ".md"):
+        pages = extract_text_or_md(filepath)
+    elif ext == ".csv":
+        pages = extract_csv(filepath)
+    elif ext == ".xlsx":
+        pages = extract_xlsx(filepath)
+    else:
+        pages = []
+
+    any_ocr = any(p.ocr_used for p in pages)
+    return ExtractedDocument(
+        filename=filepath.name,
+        filepath=str(filepath.resolve()),
+        file_hash=file_hash,
+        file_type=ext.lstrip("."),
+        pages=pages,
+        ocr_used=any_ocr,
+    )

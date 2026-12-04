@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 from core.config import settings
 from core.database import db
 from finance.engine import FinancialInputs, compute_financial_model, export_financial_workbook
-from inference.ollama_client import ollama_client
+from inference.engine_router import inference_router
 from presentations.generator import create_pptx, export_to_pdf
 from retrieval.engine import retrieval_engine
 
@@ -69,13 +69,14 @@ def solve_nec_challenge(
         "Provide a crisp, competition-winning JSON response."
     )
 
-    gen = ollama_client.generate(
+    gen = inference_router.generate(
         prompt=user_prompt,
         model=model,
         system=system_prompt,
         num_ctx=settings.DEFAULT_NUM_CTX,
         temperature=0.3,
         json_mode=True,
+        fallback_to_ollama=True,
     )
 
     raw_resp = gen["response"].strip()

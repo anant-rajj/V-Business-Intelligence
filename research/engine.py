@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from core.config import settings
 from core.database import db
-from inference.ollama_client import ollama_client
+from inference.engine_router import inference_router
 from presentations.generator import create_docx
 from retrieval.engine import retrieval_engine
 
@@ -17,7 +17,7 @@ def _decompose_question(question: str, model: Optional[str] = None) -> List[str]
         f"Question: {question}"
     )
     try:
-        res = ollama_client.generate(prompt=prompt, model=model, temperature=0.2, json_mode=True)
+        res = inference_router.generate(prompt=prompt, model=model, temperature=0.2, json_mode=True, fallback_to_ollama=True)
         parsed = json.loads(res["response"])
         subs = parsed.get("sub_questions", [])
         if isinstance(subs, list) and subs:
@@ -85,12 +85,13 @@ def run_deep_research(
         "## 7. Local Source Citations\n"
     )
 
-    gen = ollama_client.generate(
+    gen = inference_router.generate(
         prompt=synthesis_prompt,
         model=model,
         system=system_prompt,
         num_ctx=settings.DEFAULT_NUM_CTX,
         temperature=0.25,
+        fallback_to_ollama=True,
     )
     report_md = gen["response"]
 

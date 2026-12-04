@@ -22,23 +22,28 @@ class InferenceRouter:
 
     def list_backends(self) -> Dict[str, Any]:
         return {
-            "default": "ollama",
-            "ollama": {"available": self.ollama.is_healthy(), "default_model": settings.DEFAULT_MODEL},
+            "default": settings.DEFAULT_BACKEND,
+            "ollama": {
+                "available": self.ollama.is_healthy(),
+                "installed_models": [m.get("name") or m.get("model") for m in self.ollama.list_models()],
+                "running_models": self.ollama.get_running_models(),
+            },
             "mlx": {
                 "available": self.mlx.is_available(),
                 "local_models": self.mlx.list_local_models(),
             },
             "airllm": {
                 "available": self.airllm.is_available(),
-                "experimental": True,
+                "local_models": self.airllm.list_local_models(),
                 "macos_supported_architectures": ["LlamaForCausalLM", "MistralForCausalLM"],
+                "optional": True,
             },
         }
 
     def generate(
         self,
         prompt: str,
-        backend: str = "ollama",
+        backend: str = settings.DEFAULT_BACKEND,
         model: Optional[str] = None,
         fallback_to_ollama: bool = True,
         **kwargs: Any,
@@ -68,8 +73,7 @@ class InferenceRouter:
             except (AirLLMError, Exception) as exc:
                 if not fallback_to_ollama:
                     raise
-                fallback_model = settings.DEFAULT_MODEL
-                res = self.ollama.generate(prompt=prompt, model=fallback_model, **kwargs)
+                res = self.ollama.generate(prompt=prompt, model=settings.DEFAULT_MODEL, **kwargs)
                 res["backend"] = "ollama"
                 res["fallback_used"] = True
                 res["fallback_reason"] = str(exc)
@@ -84,13 +88,29 @@ class InferenceRouter:
     def chat(
         self,
         messages: List[Dict[str, str]],
-        backend: str = "ollama",
+        backend: str = settings.DEFAULT_BACKEND,
         model: Optional[str] = None,
         fallback_to_ollama: bool = True,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        if backend == "mlx":
+            try:
+                self.ollama.unload_all_models()
+                res = self.mlx.chat(messages=messages, model=model, **kwargs)
+                res["fallback_used"] = False
+                return res
+            except (MLXInferenceError, Exception) as exc:
+                if not fallback_to_ollama:
+                    raise
+                res = self.ollama.chat(messages=messages, model=settings.DEFAULT_MODEL, **kwargs)
+                res["backend"] = "ollama"
+                res["fallback_used"] = True
+                res["fallback_reason"] = str(exc)
+                return res
+
         if backend == "airllm":
             try:
+                self.mlx.unload()
                 self.ollama.unload_all_models()
                 res = self.airllm.chat(messages=messages, model=model, **kwargs)
                 res["fallback_used"] = False
@@ -105,6 +125,7 @@ class InferenceRouter:
                 res["fallback_reason"] = str(exc)
                 return res
 
+        self.mlx.unload()
         res = self.ollama.chat(messages=messages, model=model, **kwargs)
         res["backend"] = "ollama"
         res["fallback_used"] = False

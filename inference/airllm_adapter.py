@@ -1,4 +1,5 @@
 """Optional experimental AirLLM adapter isolated via dedicated .venv_airllm."""
+import hashlib
 import json
 import os
 import platform
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.config import settings
+from core.database import db
 from core.resource_manager import resource_manager
 from inference.base import InferenceBackend
 
@@ -108,53 +110,75 @@ class AirLLMAdapter(InferenceBackend):
             raise AirLLMError(reason)
 
         full_prompt = f"{system}\n\n{prompt}" if system else prompt
-        max_new_tokens = int(kwargs.get("max_new_tokens", 128))
-        ram_before = resource_manager.get_system_stats()["ram_used_gb"]
-        t0 = time.perf_counter()
+        max_new_tokens = min(int(kwargs.get("max_new_tokens", 128)), 256)
+        cache_key = hashlib.sha256(f"{model}|{max_new_tokens}|{full_prompt}".encode("utf-8")).hexdigest()
+        cached = db.get_cached_response(cache_key)
+        if cached is not None:
+            return {
+                "backend": "airllm",
+                "model": model,
+                "response": cached,
+                "wall_time_sec": 0.0,
+                "cached": True,
+            }
 
-        runner_code = (
-            "import json, sys\n"
-            "from airllm import AutoModel\n"
-            "req = json.loads(sys.stdin.read())\n"
-            "m = AutoModel.from_pretrained(req['model'])\n"
-            "toks = m.tokenizer([req['prompt']], return_tensors='pt', return_attention_mask=False, truncation=True, max_length=req['max_len'])\n"
-            "out = m.generate(toks['input_ids'], max_new_tokens=req['max_new'], use_cache=True, return_dict_in_generate=True)\n"
-            "txt = m.tokenizer.decode(out.sequences[0], skip_special_tokens=True)\n"
-            "print(json.dumps({'text': txt}))\n"
-        )
-        env = os.environ.copy()
-        if settings.OFFLINE_MODE and not settings.ALLOW_EXTERNAL_NETWORK:
-            env["HF_HUB_OFFLINE"] = "1"
-            env["TRANSFORMERS_OFFLINE"] = "1"
+        acquired, lock_msg = resource_manager.acquire_workload("airllm")
+        if not acquired:
+            raise AirLLMError(f"Inference busy: {lock_msg}")
 
-        payload = json.dumps({
-            "model": model,
-            "prompt": full_prompt,
-            "max_len": min(num_ctx or 512, 2048),
-            "max_new": max_new_tokens,
-        })
-        proc = subprocess.run(
-            [str(self.venv_python), "-c", runner_code],
-            input=payload,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=300,
-        )
-        if proc.returncode != 0:
-            raise AirLLMError(f"AirLLM subprocess failed: {proc.stderr[-600:] or proc.stdout[-400:]}")
+        try:
+            ram_before = resource_manager.get_system_stats()["ram_used_gb"]
+            t0 = time.perf_counter()
 
-        data = json.loads(proc.stdout.strip().splitlines()[-1])
-        elapsed = round(time.perf_counter() - t0, 2)
-        ram_after = resource_manager.get_system_stats()["ram_used_gb"]
-        return {
-            "backend": "airllm",
-            "model": model,
-            "response": data.get("text", ""),
-            "wall_time_sec": elapsed,
-            "ram_before_gb": ram_before,
-            "ram_after_gb": ram_after,
-        }
+            runner_code = (
+                "import json, sys\n"
+                "from airllm import AutoModel\n"
+                "req = json.loads(sys.stdin.read())\n"
+                "m = AutoModel.from_pretrained(req['model'])\n"
+                "toks = m.tokenizer([req['prompt']], return_tensors='np', truncation=True, max_length=req['max_len'])\n"
+                "out = m.generate(toks['input_ids'], temperature=req.get('temperature', 0.2), max_new_tokens=req['max_new'])\n"
+                "txt = out if isinstance(out, str) else m.tokenizer.decode(out.sequences[0], skip_special_tokens=True)\n"
+                "print(json.dumps({'text': txt}))\n"
+            )
+            env = os.environ.copy()
+            if settings.OFFLINE_MODE and not settings.ALLOW_EXTERNAL_NETWORK:
+                env["HF_HUB_OFFLINE"] = "1"
+                env["TRANSFORMERS_OFFLINE"] = "1"
+
+            payload = json.dumps({
+                "model": model,
+                "prompt": full_prompt,
+                "max_len": min(num_ctx or 512, 2048),
+                "max_new": max_new_tokens,
+                "temperature": temperature,
+            })
+            proc = subprocess.run(
+                [str(self.venv_python), "-c", runner_code],
+                input=payload,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=300,
+            )
+            if proc.returncode != 0:
+                raise AirLLMError(f"AirLLM subprocess failed: {proc.stderr[-600:] or proc.stdout[-400:]}")
+
+            data = json.loads(proc.stdout.strip().splitlines()[-1])
+            text_out = data.get("text", "")
+            db.save_cached_response(cache_key, model, text_out)
+            elapsed = round(time.perf_counter() - t0, 2)
+            ram_after = resource_manager.get_system_stats()["ram_used_gb"]
+            return {
+                "backend": "airllm",
+                "model": model,
+                "response": text_out,
+                "wall_time_sec": elapsed,
+                "ram_before_gb": ram_before,
+                "ram_after_gb": ram_after,
+                "cached": False,
+            }
+        finally:
+            resource_manager.release_workload()
 
     def list_local_models(self) -> List[Dict[str, Any]]:
         """List locally downloaded AirLLM model directories under models/airllm/."""

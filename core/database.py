@@ -140,6 +140,13 @@ class Database:
                     value TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS inference_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    model TEXT NOT NULL,
+                    response_text TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -295,6 +302,24 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM training_runs ORDER BY created_at DESC LIMIT 20").fetchall()
             return [dict(r) for r in rows]
+
+    # --- Inference Cache (100% Offline Speedup) ---
+    def get_cached_response(self, cache_key: str) -> Optional[str]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT response_text FROM inference_cache WHERE cache_key = ?", (cache_key,)).fetchone()
+            return row["response_text"] if row else None
+
+    def save_cached_response(self, cache_key: str, model: str, response_text: str) -> None:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM inference_cache WHERE created_at < datetime('now', '-7 days')")
+            conn.execute(
+                """
+                INSERT INTO inference_cache (cache_key, model, response_text, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET response_text=excluded.response_text, created_at=excluded.created_at
+                """,
+                (cache_key, model, response_text, _utc_now()),
+            )
 
 
 db = Database()
