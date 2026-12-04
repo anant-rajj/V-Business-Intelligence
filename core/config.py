@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     RAM_WARNING_PERCENT: float = 85.0
     RAM_CRITICAL_PERCENT: float = 94.0
     MAX_SWAP_GB: float = 4.0
+    SWAP_BLOCK_GB: float = 10.0
     MIN_FREE_DISK_GB: float = 50.0
 
     # Chunking

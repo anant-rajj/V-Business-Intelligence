@@ -75,8 +75,8 @@ class ResourceManager:
         stats = self.get_system_stats()
         if stats["disk_free_gb"] < settings.MIN_FREE_DISK_GB:
             return False, f"Low SSD space on 512 GB drive: {stats['disk_free_gb']} GB free (min {settings.MIN_FREE_DISK_GB} GB)."
-        if stats["swap_used_gb"] >= settings.MAX_SWAP_GB:
-            return False, f"High swap usage: {stats['swap_used_gb']} GB (cap {settings.MAX_SWAP_GB} GB). Unload active models."
+        if stats["swap_used_gb"] >= settings.SWAP_BLOCK_GB:
+            return False, f"Critical swap usage: {stats['swap_used_gb']} GB (hard cap {settings.SWAP_BLOCK_GB} GB). Unload active models."
         if stats["ram_percent"] >= settings.RAM_CRITICAL_PERCENT:
             return False, f"Critical RAM usage: {stats['ram_percent']}%. Unload active models before continuing."
         if stats["ram_available_gb"] < required_free_gb:
