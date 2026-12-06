@@ -1000,8 +1000,12 @@ def _run_deck_create(req, conv_id, msg, pending_n, progress_cb):
     slide_count = detect_slide_count(msg) or pending_n
 
     if topic is None and not ctx_ref:
-        reply = clarification_question(slide_count)
-        return reply, None
+        # If the user says "okay make a ppt" right after a conversation, use that conversation.
+        if _conversation_context(conv_id):
+            ctx_ref = True
+        else:
+            reply = clarification_question(slide_count)
+            return reply, None
 
     if ctx_ref:
         # "based on our discussion" / "using the attached document" — use real

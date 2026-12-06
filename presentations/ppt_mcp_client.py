@@ -430,6 +430,10 @@ def _adapt_spec_for_python_pptx(deck_spec: Dict[str, Any]) -> Dict[str, Any]:
                 "labels": ch["categories"],
                 "values": first_series.get("values", []),
                 "unit": first_series.get("name", ""),
+                "series": [
+                    {"name": str(sr.get("name") or f"Series {i+1}"), "values": [float(v) for v in (sr.get("values") or [])]}
+                    for i, sr in enumerate(ch["series"]) if isinstance(sr, dict)
+                ],
             }
         out_slides.append(sl)
     adapted["slides"] = out_slides

@@ -53,22 +53,161 @@ def _add_card(slide, left: float, top: float, width: float, height: float, fill_
     return shape
 
 
+def _render_funnel_chart(slide, labels: List[str], values: List[float], title: str, left: float, top: float, width: float, height: float) -> None:
+    """Render an editable native PowerPoint funnel using tapered shapes + labels."""
+    if title:
+        ttb = slide.shapes.add_textbox(Inches(left), Inches(top), Inches(width), Inches(0.35))
+        tp = ttb.text_frame.paragraphs[0]
+        tp.text = str(title)
+        tp.font.name = "Calibri"
+        tp.font.size = Pt(13)
+        tp.font.bold = True
+        tp.font.color.rgb = _rgb("#000000")
+        top += 0.38
+        height = max(1.8, height - 0.38)
+
+    n = max(1, min(len(labels), 6))
+    gap = 0.08
+    tier_h = (height - gap * (n - 1)) / n
+    fills = ["#1E3A8A", "#2563EB", "#3B82F6", "#60A5FA", "#93C5FD", "#BFDBFE"]
+    for i in range(n):
+        frac = 1.0 - (i * 0.55 / max(n - 1, 1)) if n > 1 else 1.0
+        w = max(width * 0.38, width * frac)
+        x = left + (width - w) / 2.0
+        y = top + i * (tier_h + gap)
+        shp = slide.shapes.add_shape(MSO_SHAPE.TRAPEZOID, Inches(x), Inches(y), Inches(w), Inches(tier_h))
+        # Rotate trapezoid 180 deg so wider edge is on top (true funnel shape)
+        shp.rotation = 180
+        shp.fill.solid()
+        shp.fill.fore_color.rgb = _rgb(fills[i % len(fills)])
+        shp.line.color.rgb = _rgb("#FFFFFF")
+        shp.line.width = Pt(1.0)
+        # Overlay unrotated textbox so text reads upright
+        lbl_tb = slide.shapes.add_textbox(Inches(x + 0.08), Inches(y + 0.04), Inches(w - 0.16), Inches(tier_h - 0.08))
+        ltf = lbl_tb.text_frame
+        ltf.word_wrap = True
+        lp = ltf.paragraphs[0]
+        lp.alignment = PP_ALIGN.CENTER
+        val_txt = ""
+        if i < len(values):
+            v = values[i]
+            val_txt = f": {int(v):,}" if abs(v - round(v)) < 1e-6 else f": {v:,.1f}"
+        lp.text = f"{labels[i]}{val_txt}"
+        lp.font.name = "Calibri"
+        lp.font.size = Pt(11)
+        lp.font.bold = True
+        lp.font.color.rgb = _rgb("#FFFFFF" if i < 3 else "#000000")
+
+
+def _render_waterfall_chart(slide, labels: List[str], values: List[float], title: str, left: float, top: float, width: float, height: float) -> None:
+    """Render an editable native PowerPoint waterfall bridge chart."""
+    if title:
+        ttb = slide.shapes.add_textbox(Inches(left), Inches(top), Inches(width), Inches(0.35))
+        tp = ttb.text_frame.paragraphs[0]
+        tp.text = str(title)
+        tp.font.name = "Calibri"
+        tp.font.size = Pt(13)
+        tp.font.bold = True
+        tp.font.color.rgb = _rgb("#000000")
+        top += 0.38
+        height = max(1.8, height - 0.38)
+
+    n = min(len(labels), len(values), 8)
+    if n == 0:
+        return
+    running = []
+    cur = 0.0
+    for i in range(n):
+        v = float(values[i])
+        if i == 0:
+            running.append((0.0, v))
+            cur = v
+        else:
+            running.append((cur, cur + v))
+            cur += v
+    lo = min(0.0, *(min(a, b) for a, b in running))
+    hi = max(1.0, *(max(a, b) for a, b in running))
+    span = max(hi - lo, 1e-6)
+    plot_h = height - 0.45
+    base_y = top + 0.2 + plot_h * (hi / span)
+
+    # Zero baseline
+    zline = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(left), Inches(base_y), Inches(width), Inches(0.012))
+    zline.fill.solid()
+    zline.fill.fore_color.rgb = _rgb("#94A3B8")
+    zline.line.fill.background()
+
+    slot_w = width / n
+    bar_w = slot_w * 0.62
+    for i in range(n):
+        a, b = running[i]
+        y_top = top + 0.2 + plot_h * ((hi - max(a, b)) / span)
+        y_bot = top + 0.2 + plot_h * ((hi - min(a, b)) / span)
+        bh = max(0.06, y_bot - y_top)
+        bx = left + i * slot_w + (slot_w - bar_w) / 2.0
+        bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(bx), Inches(y_top), Inches(bar_w), Inches(bh))
+        bar.fill.solid()
+        if i == 0:
+            bar.fill.fore_color.rgb = _rgb("#1E3A8A")
+        elif values[i] >= 0:
+            bar.fill.fore_color.rgb = _rgb("#2563EB")
+        else:
+            bar.fill.fore_color.rgb = _rgb("#DC2626")
+        bar.line.fill.background()
+
+        # Value label
+        vtb = slide.shapes.add_textbox(Inches(bx - 0.08), Inches(max(top, y_top - 0.22)), Inches(bar_w + 0.16), Inches(0.22))
+        vp = vtb.text_frame.paragraphs[0]
+        vp.alignment = PP_ALIGN.CENTER
+        v = values[i]
+        vp.text = f"{int(v):+d}" if i > 0 and abs(v - round(v)) < 1e-6 else (f"{int(v):,}" if abs(v - round(v)) < 1e-6 else f"{v:,.1f}")
+        vp.font.name = "Calibri"
+        vp.font.size = Pt(9)
+        vp.font.bold = True
+        vp.font.color.rgb = _rgb("#000000")
+
+        # Category label
+        ctb = slide.shapes.add_textbox(Inches(bx - 0.1), Inches(top + plot_h + 0.22), Inches(bar_w + 0.2), Inches(0.28))
+        ctf = ctb.text_frame
+        ctf.word_wrap = True
+        cp = ctf.paragraphs[0]
+        cp.alignment = PP_ALIGN.CENTER
+        cp.text = str(labels[i])[:16]
+        cp.font.name = "Calibri"
+        cp.font.size = Pt(9)
+        cp.font.color.rgb = _rgb("#334155")
+
+
 def _add_native_chart(slide, chart_spec: Dict[str, Any], theme: ThemeSpec, left: float, top: float, width: float, height: float) -> None:
     labels = [str(x) for x in chart_spec.get("labels", ["Q1", "Q2", "Q3", "Q4"])]
     values = [float(x) for x in chart_spec.get("values", [10, 25, 45, 70])]
     series_name = str(chart_spec.get("unit") or chart_spec.get("series_name") or "Value")
+    ctype_key = str(chart_spec.get("chart_type", "column_clustered")).lower()
+
+    if ctype_key in ("funnel", "pyramid_funnel"):
+        _render_funnel_chart(slide, labels, values, str(chart_spec.get("title", "Conversion Funnel")), left, top, width, height)
+        return
+    if ctype_key == "waterfall":
+        _render_waterfall_chart(slide, labels, values, str(chart_spec.get("title", "Bridge Analysis")), left, top, width, height)
+        return
 
     chart_data = CategoryChartData()
     chart_data.categories = labels
-    chart_data.add_series(series_name, values)
+    series_list = chart_spec.get("series")
+    if isinstance(series_list, list) and series_list:
+        for idx, sr in enumerate(series_list):
+            if isinstance(sr, dict) and sr.get("values"):
+                chart_data.add_series(str(sr.get("name") or f"Series {idx + 1}"), [float(v) for v in sr["values"]])
+    else:
+        chart_data.add_series(series_name, values)
 
-    ctype_key = str(chart_spec.get("chart_type", "column_clustered")).lower()
     chart_map = {
         "column": XL_CHART_TYPE.COLUMN_CLUSTERED,
         "column_clustered": XL_CHART_TYPE.COLUMN_CLUSTERED,
         "column_stacked": XL_CHART_TYPE.COLUMN_STACKED,
         "bar": XL_CHART_TYPE.BAR_CLUSTERED,
         "bar_clustered": XL_CHART_TYPE.BAR_CLUSTERED,
+        "bar_stacked": XL_CHART_TYPE.BAR_STACKED,
         "line": XL_CHART_TYPE.LINE_MARKERS,
         "line_markers": XL_CHART_TYPE.LINE_MARKERS,
         "area": XL_CHART_TYPE.AREA,
@@ -88,7 +227,8 @@ def _add_native_chart(slide, chart_spec: Dict[str, Any], theme: ThemeSpec, left:
     chart.chart_title.text_frame.text = str(chart_spec.get("title", "Projected Performance"))
     chart.chart_title.text_frame.paragraphs[0].font.size = Pt(13)
     chart.chart_title.text_frame.paragraphs[0].font.color.rgb = _rgb(theme.text_hex)
-    chart.has_legend = ctype_key in ("pie", "pie_clean", "doughnut", "doughnut_kpi", "radar", "scatter", "scatter_lines")
+    multi_series = isinstance(series_list, list) and len(series_list) > 1
+    chart.has_legend = multi_series or ctype_key in ("pie", "pie_clean", "doughnut", "doughnut_kpi", "radar", "scatter", "scatter_lines")
     if chart.has_legend:
         chart.legend.position = XL_LEGEND_POSITION.BOTTOM
     try:
@@ -299,11 +439,21 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
             kp2.font.color.rgb = _rgb("#595959")
         top_y = 2.75
 
-    # 1. Native Editable Table (human consulting style: navy header with white text, alternating light rows)
+    # 1. Native Editable Table (+ insight bullets so table slides always have explanatory text)
     if table_data and len(table_data) > 0:
         rows_n, cols_n = len(table_data), len(table_data[0])
-        tbl_h = min(5.0, max(1.6, 0.55 * rows_n))
-        tbl = slide.shapes.add_table(rows_n, cols_n, Inches(0.7), Inches(top_y), Inches(11.9), Inches(tbl_h)).table
+        if bullets and cols_n <= 4:
+            _render_bullets_box(slide, bullets[:4], theme, 0.7, top_y + 0.1, 4.1, 6.4 - top_y, font_size=13)
+            tbl_left, tbl_top, tbl_w = 5.05, top_y, 7.55
+            tbl_h = min(4.8, max(1.6, 0.55 * rows_n))
+        elif bullets:
+            _render_bullets_box(slide, bullets[:2], theme, 0.7, top_y, 11.9, 1.35, font_size=13)
+            tbl_left, tbl_top, tbl_w = 0.7, top_y + 1.45, 11.9
+            tbl_h = min(3.8, max(1.5, 0.5 * rows_n))
+        else:
+            tbl_left, tbl_top, tbl_w = 0.7, top_y, 11.9
+            tbl_h = min(5.0, max(1.6, 0.55 * rows_n))
+        tbl = slide.shapes.add_table(rows_n, cols_n, Inches(tbl_left), Inches(tbl_top), Inches(tbl_w), Inches(tbl_h)).table
         for r_i, row in enumerate(table_data):
             for c_i, val in enumerate(row):
                 cell = tbl.cell(r_i, c_i)
@@ -323,18 +473,36 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
                 _style_table_cell_xml(cell, is_header=(r_i == 0), is_last_row=(r_i == rows_n - 1), right_align=is_num)
         return
 
-    # 2. Native Editable Chart + Clean Borderless Insight Bullets
+    # 2. Native Editable Chart (bar/column/line/area/pie/doughnut/scatter/radar/funnel/waterfall) + Bullets
     if chart_data:
         if variant == "chart_left":
             _add_native_chart(slide, chart_data, theme, 0.7, top_y, 6.2, 6.6 - top_y)
-            _render_bullets_box(slide, bullets, theme, 7.2, top_y + 0.15, 5.4, 6.4 - top_y, font_size=15)
+            if bullets:
+                _render_bullets_box(slide, bullets, theme, 7.2, top_y + 0.15, 5.4, 6.4 - top_y, font_size=15)
         else:
-            _render_bullets_box(slide, bullets, theme, 0.7, top_y + 0.15, 5.4, 6.4 - top_y, font_size=15)
-            _add_native_chart(slide, chart_data, theme, 6.4, top_y, 6.2, 6.6 - top_y)
+            if bullets:
+                _render_bullets_box(slide, bullets, theme, 0.7, top_y + 0.15, 5.4, 6.4 - top_y, font_size=15)
+            _add_native_chart(slide, chart_data, theme, 6.4 if bullets else 0.7, top_y, 6.2 if bullets else 11.9, 6.6 - top_y)
         return
 
+    # 2b. Funnel / Pyramid visual from diagram_steps or bullets
+    vtype = str(spec.get("visual_type") or "").lower()
+    dsteps = spec.get("diagram_steps") or []
+    if vtype == "pyramid_funnel" or family == "pyramid_funnel":
+        step_labels = [
+            f"{d.get('step', '')} — {d.get('detail', '')}".strip(" —")
+            for d in dsteps if isinstance(d, dict) and (d.get("step") or d.get("detail"))
+        ] or bullets[:5]
+        if step_labels:
+            if bullets and dsteps:
+                _render_bullets_box(slide, bullets[:4], theme, 0.7, top_y + 0.15, 5.1, 6.4 - top_y, font_size=14)
+                _render_funnel_chart(slide, step_labels, [], "", 6.1, top_y + 0.1, 6.5, 6.4 - top_y)
+            else:
+                _render_funnel_chart(slide, step_labels, [], "", 2.0, top_y + 0.1, 9.3, 6.4 - top_y)
+            return
+
     # 3. Clean 2-Column Split (separated by a thin vertical divider, NO chunky boxes)
-    if (family == "before_after" or variant in ("split_left", "split_right")) and len(bullets) >= 2:
+    if (family == "before_after" or variant in ("split_left", "split_right") or vtype == "two_column_cards") and len(bullets) >= 2:
         mid = len(bullets) // 2
         _render_bullets_box(slide, bullets[:mid], theme, 0.7, top_y + 0.1, 5.6, 6.5 - top_y, font_size=15)
         vdiv = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(6.62), Inches(top_y + 0.1), Inches(0.015), Inches(4.8))
@@ -345,13 +513,17 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
         return
 
     # 4. Clean Step/Timeline Track (subtle hairline border, no loud alternating colors)
-    if family in ("process_diagram", "roadmap_timeline", "gantt_schedule") and bullets:
-        items = bullets[:5]
-        n = len(items)
+    if (vtype in ("diagram_flow", "timeline_roadmap") or family in ("process_diagram", "roadmap_timeline", "gantt_schedule")) and (dsteps or bullets):
+        step_items = [
+            f"{d.get('step', '')}: {d.get('detail', '')}".strip(": ")
+            for d in dsteps if isinstance(d, dict) and (d.get("step") or d.get("detail"))
+        ][:5] or bullets[:5]
+        n = len(step_items)
         w = (11.9 - 0.2 * (n - 1)) / n
-        for i, txt in enumerate(items):
+        track_h = 2.6 if (dsteps and bullets) else 3.4
+        for i, txt in enumerate(step_items):
             x = 0.7 + i * (w + 0.2)
-            card = _add_card(slide, x, top_y + 0.3, w, 3.4, "#F8FAFC", "#CBD5E1")
+            card = _add_card(slide, x, top_y + 0.15, w, track_h, "#F8FAFC", "#CBD5E1")
             tf = card.text_frame
             tf.word_wrap = True
             p0 = tf.paragraphs[0]
@@ -363,9 +535,11 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
             p1 = tf.add_paragraph()
             p1.text = txt
             p1.font.name = theme.body_font
-            p1.font.size = Pt(13)
+            p1.font.size = Pt(12)
             p1.font.color.rgb = _rgb(theme.text_hex)
-            p1.space_before = Pt(8)
+            p1.space_before = Pt(6)
+        if dsteps and bullets:
+            _render_bullets_box(slide, bullets[:3], theme, 0.7, top_y + track_h + 0.35, 11.9, max(1.4, 6.6 - (top_y + track_h + 0.35)), font_size=13)
         return
 
     # 5. Default Clean Human-Made Content Slide: borderless bullets directly on white canvas
