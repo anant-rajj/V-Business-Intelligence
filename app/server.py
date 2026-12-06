@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import datetime
 import json as _json
 import os
 import shutil
@@ -9,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from urllib.parse import urlparse
 
 from agents.startup_lab import STARTUP_MODULES, run_startup_lab
@@ -38,6 +39,7 @@ from nec.workflow import (
 from presentations.generator import create_docx, create_pptx, export_to_pdf
 from research.engine import run_deep_research
 from retrieval.engine import retrieval_engine
+from retrieval.procedure_router import format_procedure_context, route_query_procedures
 from training.lab import (
     create_starter_business_dataset,
     list_adapters,
@@ -63,6 +65,10 @@ app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, lifespan=li
 static_dir = settings.BASE_DIR / "ui" / "static"
 static_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+from app.studio_router import router as studio_router  # noqa: E402
+
+app.include_router(studio_router)
 
 
 @app.middleware("http")
@@ -149,6 +155,8 @@ class ChatRequest(BaseModel):
     model: Optional[str] = None
     backend: str = settings.DEFAULT_BACKEND
     use_rag: bool = True
+    mode: str = "coach"  # "coach" | "chat" | "council" | "agent"
+    attachments: Optional[List[str]] = None  # filenames saved via /api/attachments
 
 
 class ModelSwitchRequest(BaseModel):
@@ -257,6 +265,11 @@ def serve_ui() -> HTMLResponse:
 
 
 # --- System & Status ---
+@app.get("/api/ping")
+def ping() -> Dict[str, str]:
+    return {"status": "ok"}
+
+
 @app.get("/api/status")
 def get_status() -> Dict[str, Any]:
     from inference.airllm_adapter import airllm_adapter
@@ -441,7 +454,8 @@ def offline_doctor() -> Dict[str, Any]:
         "ollama_flash_attention": os.environ.get("OLLAMA_FLASH_ATTENTION") == "1",
         "ollama_kv_cache_q8": os.environ.get("OLLAMA_KV_CACHE_TYPE") == "q8_0",
         "local_embeddings_ready": settings.EMBEDDING_LOCAL_PATH.exists(),
-        "airllm_mlx_ready": airllm_adapter.is_available(),
+        "airllm_mlx_ready": airllm_adapter.is_available() and any(
+            (settings.BASE_DIR / "models" / "airllm").glob("*")) if (settings.BASE_DIR / "models" / "airllm").exists() else False,
         "tesseract_installed": bool(shutil.which("tesseract")),
         "powerpoint_mcp_ready": any(s["name"] == "powerpoint-mcp" and s["offline_allowed"] for s in list_local_mcp_servers()),
         "ram_16gb_ok": sys_stats["ram_percent"] < settings.RAM_CRITICAL_PERCENT,
@@ -452,7 +466,7 @@ def offline_doctor() -> Dict[str, Any]:
         "all_ok": all(checks.values()) and can_run,
         "resource_status": run_msg,
         "hardware_profile": "16GB Safe Mode" if sys_stats["ram_total_gb"] <= 16.5 else "24GB+ Pro Mode",
-        "recommended_model": "vbi-nec-coach:latest" if (sys_stats["ram_total_gb"] <= 16.5 or sys_stats["swap_used_gb"] >= settings.MAX_SWAP_GB) else settings.DEFAULT_MODEL,
+        "recommended_model": "vbi-coach-gemma:latest" if (sys_stats["ram_total_gb"] <= 16.5 or sys_stats["swap_used_gb"] >= settings.MAX_SWAP_GB) else settings.DEFAULT_MODEL,
         "limits": {
             "ram_cap_gb": settings.TOTAL_RAM_GB,
             "ssd_cap_gb": settings.TOTAL_SSD_GB,
@@ -470,6 +484,25 @@ def offline_doctor() -> Dict[str, Any]:
 def unload_models() -> Dict[str, Any]:
     ollama_client.unload_all_models()
     return {"status": "unloaded", "running_models": ollama_client.get_running_models()}
+
+
+@app.post("/api/models/warmup")
+def warmup_model() -> Dict[str, Any]:
+    """Load the active model into RAM with a 1-token probe."""
+    model = db.get_setting("active_model", settings.DEFAULT_MODEL)
+    res = ollama_client.generate(prompt="ok", model=model, num_ctx=settings.DEFAULT_NUM_CTX, max_tokens=1)
+    return {"status": "warmed", "model": model, "running_models": ollama_client.get_running_models()}
+
+
+class PresenceRequest(BaseModel):
+    state: str  # "open" | "closed"
+
+
+@app.post("/api/system/presence")
+def set_presence(req: PresenceRequest) -> Dict[str, Any]:
+    """GUI window lifecycle — lets background jobs (distill) sleep when app is closed."""
+    db.set_setting("app_open", "1" if req.state == "open" else "0")
+    return {"status": "saved", "app_open": req.state == "open"}
 
 
 @app.post("/api/system/optimize")
@@ -513,40 +546,333 @@ def update_setting(req: SettingUpdateRequest) -> Dict[str, Any]:
     return {"status": "saved", "key": req.key, "value": req.value}
 
 
+NORMAL_CHAT_SYSTEM = (
+    "You are a helpful, sharp assistant running locally on the user's Mac. "
+    "Answer directly and naturally like a normal LLM chat: be concise unless depth is needed, "
+    "use markdown when it helps, admit uncertainty, and do not force business/NEC framing "
+    "unless the user asks for it."
+)
+
+# Distilled from frontier-model teach-ins (Gemini + ChatGPT, Dec 2026).
+# Behavioral rules every coach/agent reply must follow.
+REPLY_CRAFT = (
+    "\nREPLY CRAFT (frontier-standard, mandatory for substantive answers):\n"
+    "A. STRUCTURE: Lead with a 1-3 sentence verdict/thesis, then Context & Diagnosis, "
+    "Strategic Analysis (options + economics + trade-offs), Recommendation, Execution "
+    "(prioritized actions/owners/milestones), Risks & Validation. Scale depth to the question — "
+    "simple=short, NEC case=full structure.\n"
+    "B. FORMAT: prose for causality, bullets for distinct risks/actions, tables for 3+ option "
+    "comparisons, numbered lists for sequences, equations with every variable defined.\n"
+    "C. EPISTEMIC TAGS: label non-obvious figures inline — [FACT] verified/retrieved, "
+    "[BENCHMARK] industry standard from vault, [ASSUMPTION] modeled estimate (state sensitivity), "
+    "[HYPOTHETICAL] illustrative only. If vault has no data, say so — never fabricate citations.\n"
+    "D. DATA DISCIPLINE: INR with L/Cr for Indian cases; pair absolutes with ratios; round "
+    "operational metrics to 1 decimal; separate revenue/gross profit/EBITDA/net profit/cash; "
+    "LTV must be contribution-based, not revenue-based; cite sources as [filename, p.X].\n"
+    "E. STRATEGY SEQUENCE: isolate the single binding constraint -> compute deterministic math "
+    "first (CM, LTV:CAC, payback, burn multiple — never estimate arithmetic in prose) -> compare "
+    "against Indian benchmarks -> stress-test the top 2 assumptions (+/-30%) -> commit to ONE "
+    "primary move with a 30-day validation metric and hard kill-criterion.\n"
+    "F. TONE: conclusion first, precise terminology, no motivational filler, name trade-offs, "
+    "every claim must be defensible in front of a skeptical NEC judge."
+)
+
+AGENT_SYSTEM = (
+    "You are VBI Agent, an autonomous local business-intelligence agent with access to deterministic tools. "
+    "You may call tools to compute exact numbers or search the knowledge vault, then answer.\n\n"
+    "AVAILABLE TOOLS (call at most one per reply):\n"
+    "1. calc — deterministic business formulas (CAC, LTV, payback, break-even, TAM/SAM/SOM, GST, margins, NEC score).\n"
+    "   args: {\"formula\": \"<formula_id or natural description>\", \"params\": {\"<param>\": <number>, ...}}\n"
+    "   Example: {\"tool\": \"calc\", \"arguments\": {\"formula\": \"ltv_cac\", \"params\": {\"arpu\": 500, \"gross_margin_pct\": 70, \"monthly_churn_pct\": 5, \"cac\": 3000}}}\n"
+    "   If unsure of param names, first call {\"tool\": \"list_formulas\", \"arguments\": {}}.\n"
+    "2. vault_search — search the local Knowledge Vault (business playbooks, NEC guides, user documents).\n"
+    "   args: {\"query\": \"<search query>\", \"top_k\": 4}\n"
+    "3. list_formulas — list all registered calculator formulas and their parameters.\n\n"
+    "PROTOCOL: Reply with EXACTLY ONE JSON object and nothing else:\n"
+    "- To call a tool: {\"tool\": \"<name>\", \"arguments\": {...}}\n"
+    "- To finish: {\"answer\": \"<your final markdown answer>\"}\n"
+    "Rules: extract ALL numbers the user gave into calc params; never invent tool results; "
+    "use vault_search for factual/NEC questions; use calc for ANY arithmetic or unit-economics question; "
+    "the final answer must cite tool outputs, label figures with epistemic tags, and follow the REPLY CRAFT structure.\n"
+    + REPLY_CRAFT
+)
+
+_AGENT_MAX_STEPS = 6
+
+
+def _agent_execute_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    """Execute one agent tool deterministically. Returns a JSON-serializable result."""
+    try:
+        if name == "calc":
+            from finance.calculator_tool import run_calculator_tool
+            return run_calculator_tool(str(args.get("formula", "")), args.get("params") or {})
+        if name == "list_formulas":
+            from finance.calculator_tool import list_calculator_tools
+            return {"formulas": list_calculator_tools()}
+        if name == "vault_search":
+            hits = retrieval_engine.search(str(args.get("query", "")), top_k=int(args.get("top_k", 4)))
+            return {"results": [
+                {"filename": h["filename"], "page": h["page_number"], "text": h["text"][:700]}
+                for h in hits
+            ]}
+        return {"error": f"unknown tool '{name}'"}
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+def _parse_agent_reply(text: str) -> Optional[Dict[str, Any]]:
+    """Extract the first JSON object from a model reply."""
+    if not text:
+        return None
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        obj = _json.loads(text[start:end + 1])
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _run_agent_loop(req: ChatRequest, model: str, conv_id: str) -> Dict[str, Any]:
+    """Agentic mode: model plans -> calls deterministic tools -> synthesizes answer."""
+    history = _budgeted_history(conv_id)
+    messages: List[Dict[str, str]] = [{"role": "system", "content": AGENT_SYSTEM}]
+    for h in history:
+        messages.append({"role": h["role"], "content": h["content"]})
+    messages.append({"role": "user", "content": req.message})
+
+    att_text, att_images = _attachment_payload(req)
+    if att_text:
+        req.message = f"{req.message}\n\n[Attachments]\n{att_text}"
+    trace: List[Dict[str, Any]] = []
+    reply_text = ""
+    used_model = model
+    for _step in range(_AGENT_MAX_STEPS):
+        res = inference_router.chat(
+            messages=messages,
+            backend=req.backend,
+            model=model,
+            fallback_to_ollama=(req.backend != "airllm"),
+            num_ctx=settings.DEFAULT_NUM_CTX,
+            images=att_images or None,
+            max_tokens=1200,
+        )
+        used_model = res.get("model", model)
+        raw = res.get("message") or res.get("response", "")
+        obj = _parse_agent_reply(raw)
+        if obj and "answer" in obj:
+            reply_text = str(obj["answer"])
+            break
+        if obj and "tool" in obj:
+            tname = str(obj["tool"])
+            targs = obj.get("arguments") or obj.get("args") or {}
+            if not isinstance(targs, dict):
+                targs = {}
+            result = _agent_execute_tool(tname, targs)
+            trace.append({"tool": tname, "arguments": targs, "result": result})
+            messages.append({"role": "assistant", "content": raw})
+            messages.append({"role": "user", "content": f"Tool result ({tname}): {_json.dumps(result)[:4000]}\nNow reply with your next tool call JSON or your final answer JSON."})
+            continue
+        # Unparseable -> treat as final answer to avoid loops
+        reply_text = raw.strip() or "I could not complete the request."
+        break
+    else:
+        reply_text = reply_text or "Agent reached the step limit. Please rephrase or narrow the request."
+
+    citations: List[Dict[str, Any]] = []
+    if req.use_rag:
+        hits = retrieval_engine.search(req.message, top_k=3)
+        citations = [{"filename": h["filename"], "page_number": h["page_number"], "score": h["score"]} for h in hits]
+
+    db.save_message(conv_id, req.message[:60], used_model, "user", req.message)
+    db.save_message(conv_id, req.message[:60], used_model, "assistant", reply_text, citations)
+    return {
+        "conversation_id": conv_id,
+        "backend": req.backend,
+        "model": used_model,
+        "reply": reply_text,
+        "citations": citations,
+        "agent_trace": trace,
+        "tokens_per_sec": 0.0,
+    }
+
+
+_TOK_ENC = None
+
+
+def _tok_count(text: str) -> int:
+    """ Accurate-ish token count via tiktoken cl100k (close to Gemma's tokenizer)."""
+    global _TOK_ENC
+    if _TOK_ENC is None:
+        try:
+            import tiktoken
+            _TOK_ENC = tiktoken.get_encoding("cl100k_base")
+        except Exception:
+            _TOK_ENC = False
+    if _TOK_ENC is False:
+        return max(1, len(text) // 4)
+    return len(_TOK_ENC.encode(text or ""))
+
+
+def _truncate_tokens(text: str, max_tokens: int) -> str:
+    global _TOK_ENC
+    if _TOK_ENC is None:
+        _tok_count("")
+    if _TOK_ENC is False:
+        return text[: max_tokens * 4]
+    toks = _TOK_ENC.encode(text or "")
+    if len(toks) <= max_tokens:
+        return text
+    return _TOK_ENC.decode(toks[:max_tokens])
+
+
+# Prompt budgets (tokens) — prompt + generation must stay under num_ctx=4096.
+RAG_TOKEN_BUDGET = 800
+HISTORY_TOKEN_BUDGET = 900
+
+
+def _build_vbi_context(query: str, use_rag: bool) -> tuple[str, str, List[Dict[str, Any]]]:
+    """Build procedural decision-tree hints + Knowledge Vault citations cleanly."""
+    proc_block = format_procedure_context(route_query_procedures(query, max_matches=2))[:1100]
+    citations: List[Dict[str, Any]] = []
+    context_block = ""
+    if use_rag:
+        hits = retrieval_engine.search(query, top_k=4)
+        citations = [{"filename": h["filename"], "page_number": h["page_number"], "score": h["score"]} for h in hits]
+        parts = []
+        used = 0
+        for h in hits:
+            header = f"[{h['filename']}, p.{h['page_number']}]\n"
+            body_budget = RAG_TOKEN_BUDGET - used - _tok_count(header)
+            if body_budget <= 40:
+                break
+            body = _truncate_tokens(h["text"], body_budget)
+            parts.append(header + body)
+            used += _tok_count(header) + _tok_count(body)
+        context_block = "\n\n".join(parts)
+    return proc_block, context_block, citations
+
+
+def _budgeted_history(conv_id: str) -> List[Dict[str, str]]:
+    """Last messages packed newest-first under HISTORY_TOKEN_BUDGET."""
+    msgs = db.get_messages(conv_id)
+    picked: List[Dict[str, str]] = []
+    used = 0
+    for h in reversed(msgs[-10:]):
+        content = h.get("content") or ""
+        cost = _tok_count(content) + 8
+        if used + cost > HISTORY_TOKEN_BUDGET and picked:
+            break
+        picked.append({"role": h["role"], "content": _truncate_tokens(content, HISTORY_TOKEN_BUDGET - used)})
+        used += min(cost, HISTORY_TOKEN_BUDGET - used)
+    picked.reverse()
+    return picked
+
+
+@app.get("/api/procedures/route")
+def procedures_route(q: str) -> Dict[str, Any]:
+    """Return matched business/NEC archetypes, decision-tree paths, SOPs, and keyword hints."""
+    return route_query_procedures(q, max_matches=3)
+
+
+ATTACHMENTS_DIR = Path("uploads/attachments")
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+
+def _attachment_payload(req: ChatRequest) -> tuple[str, List[str]]:
+    """Return (text_context, image_b64_list) for request attachments."""
+    if not req.attachments:
+        return "", []
+    ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    texts, images = [], []
+    for name in req.attachments[:4]:
+        safe = Path(name).name
+        fpath = ATTACHMENTS_DIR / safe
+        if not fpath.exists():
+            continue
+        ext = fpath.suffix.lower()
+        if ext in IMAGE_EXTS:
+            import base64
+            images.append(base64.b64encode(fpath.read_bytes()).decode())
+            texts.append(f"[Attached image: {safe}]")
+        else:
+            try:
+                from document_processing.extractor import extract_document
+                doc = extract_document(fpath)
+                body = "\n".join(p.text for p in doc.pages)[:6000]
+                texts.append(f"[Attached file: {safe}]\n{body}")
+            except Exception as exc:
+                texts.append(f"[Attached file: {safe} — extraction failed: {exc}]")
+    return "\n\n".join(texts), images
+
+
+@app.post("/api/attachments")
+async def upload_attachment(file: UploadFile = File(...)) -> Dict[str, Any]:
+    ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    safe = Path(file.filename or "file").name
+    dest = ATTACHMENTS_DIR / f"{uuid.uuid4().hex[:8]}_{safe}"
+    dest.write_bytes(await file.read())
+    ext = dest.suffix.lower()
+    kind = "image" if ext in IMAGE_EXTS else "document"
+    return {"filename": dest.name, "kind": kind, "size": dest.stat().st_size}
+
+
 # --- Ask V (Chat + Local RAG) ---
 @app.post("/api/ask")
 def ask_v(req: ChatRequest) -> Dict[str, Any]:
     conv_id = req.conversation_id or str(uuid.uuid4())
     model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
+    if req.mode == "agent":
+        return _run_agent_loop(req, model, conv_id)
+    normal_mode = req.mode == "chat"
+    if normal_mode:
+        citations: List[Dict[str, Any]] = []
+        context_block = ""
+        if req.use_rag:
+            hits = retrieval_engine.search(req.message, top_k=4)
+            citations = [{"filename": h["filename"], "page_number": h["page_number"], "score": h["score"]} for h in hits]
+            if hits:
+                context_block = "\n\n".join(
+                    f"[{h['filename']}, p.{h['page_number']}]\n{h['text'][:650]}" for h in hits
+                )
+        proc_block = ""
+    else:
+        proc_block, context_block, citations = _build_vbi_context(req.message, req.use_rag)
 
-    citations = []
-    context_block = ""
-    if req.use_rag:
-        hits = retrieval_engine.search(req.message, top_k=5)
-        citations = [{"filename": h["filename"], "page_number": h["page_number"], "score": h["score"]} for h in hits]
-        if hits:
-            context_block = "\n\n".join(
-                f"[{h['filename']}, p.{h['page_number']}]\n{h['text']}" for h in hits
-            )
-
-    history = db.get_messages(conv_id)[-6:]
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You are V Business Intelligence, an offline-first specialist business, startup, finance, "
-                "and NEC competition analyst. Cite local sources as [filename, p.X] when provided. "
-                "Never claim live internet access."
-            ),
-        }
-    ]
+    history = _budgeted_history(conv_id)
+    if normal_mode:
+        system_content = NORMAL_CHAT_SYSTEM
+    else:
+        system_content = (
+            "You are V Business Intelligence (VBI), an offline-first executive business strategist, startup architect, "
+                "corporate diversification analyst, and IIT Bombay NEC competition coach.\n"
+                "REASONING & PROCEDURE RULES:\n"
+                "1. Diagnose via Trigger Keywords & Decision Trees first (check VBI Procedural Router Hints provided).\n"
+                "2. Think from first principles: value creation, transferable capabilities (distribution, brand trust, supply chain, capital), "
+                "build-vs-buy-vs-ODM manufacturing, ring-fenced sub-brands, unit economics (CM, LTV:CAC, CCC), and GTM execution.\n"
+                "3. When asked about a legacy/non-tech company entering a new industry, NEVER invent absurd literal gimmicks. "
+                "Deliver structured: (a) Trigger Diagnosis & Flowchart Path, (b) T+0 Execution Procedure, (c) Quant Math & Benchmarks, (d) Risks & Mitigations.\n"
+                "4. Cite relevant Local Knowledge Context sources as [filename, p.X]. Separate verified facts from strategic hypotheses, "
+                "never invent official NEC rules, and never claim live internet access.\n"
+                "5. DEPTH: Never give one-line or generic answers. For any substantive question deliver a structured response with "
+                "concrete numbers/benchmarks, named frameworks, step-by-step procedure, Indian market context where relevant, and a "
+                "clear 'what to do next' action. Match the user's seniority — be a sharp strategy consultant, not a textbook."
+                + REPLY_CRAFT
+        )
+    messages = [{"role": "system", "content": system_content}]
     for h in history:
         messages.append({"role": h["role"], "content": h["content"]})
 
-    user_content = req.message
+    sections = [proc_block] if proc_block else []
     if context_block:
-        user_content = f"Local Knowledge Context:\n{context_block}\n\nUser Question: {req.message}"
-    messages.append({"role": "user", "content": user_content})
+        sections.append(f"Local Knowledge Context:\n{context_block}")
+    att_text, att_images = _attachment_payload(req)
+    if att_text:
+        sections.append(f"User Attachments:\n{att_text}")
+    sections.append(f"User Question: {req.message}")
+    messages.append({"role": "user", "content": "\n\n".join(sections)})
 
     try:
         chosen_model = model
@@ -561,6 +887,8 @@ def ask_v(req: ChatRequest) -> Dict[str, Any]:
             model=chosen_model,
             fallback_to_ollama=(req.backend != "airllm"),
             num_ctx=settings.DEFAULT_NUM_CTX,
+            images=att_images or None,
+            max_tokens=1400,
         )
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc))
@@ -584,24 +912,66 @@ def ask_v(req: ChatRequest) -> Dict[str, Any]:
 def ask_v_stream(req: ChatRequest) -> StreamingResponse:
     """Server-Sent Events streaming endpoint for live Ollama tokens/sec telemetry."""
     model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
-    context_block = ""
-    citations = []
-    if req.use_rag:
-        hits = retrieval_engine.search(req.message, top_k=5)
-        citations = [{"filename": h["filename"], "page_number": h["page_number"], "score": h["score"]} for h in hits]
-        if hits:
-            context_block = "\n\n".join(f"[{h['filename']}, p.{h['page_number']}]\n{h['text']}" for h in hits)
+    if req.attachments:
+        conv_id = req.conversation_id or str(uuid.uuid4())
 
-    prompt = f"Local Knowledge Context:\n{context_block}\n\nUser Question: {req.message}" if context_block else req.message
-    system = (
-        "You are V Business Intelligence, an offline-first specialist business, startup, finance, "
-        "and NEC competition analyst. Cite local sources as [filename, p.X] when provided."
-    )
+        def _att_gen():
+            try:
+                out = ask_v(ChatRequest(**{**req.model_dump(), "conversation_id": conv_id}))
+                yield f"data: {_json.dumps({'type': 'citations', 'citations': out.get('citations', [])})}\n\n"
+                yield f"data: {_json.dumps({'type': 'token', 'delta': out.get('reply', ''), 'tokens_so_far': 1, 'tokens_per_sec': out.get('tokens_per_sec', 0.0), 'model': out.get('model', model)})}\n\n"
+                yield f"data: {_json.dumps({'type': 'done', 'model': out.get('model', model), 'eval_count': 0, 'tokens_per_sec': out.get('tokens_per_sec', 0.0), 'total_duration_sec': 0.0, 'ram_used_gb': 0.0})}\n\n"
+            except Exception as exc:
+                yield f"data: {_json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
+        return StreamingResponse(_att_gen(), media_type="text/event-stream")
+    if req.mode == "agent":
+        conv_id = req.conversation_id or str(uuid.uuid4())
+
+        def _agent_gen():
+            try:
+                out = _run_agent_loop(req, model, conv_id)
+                yield f"data: {_json.dumps({'type': 'citations', 'citations': out.get('citations', [])})}\n\n"
+                for step in out.get("agent_trace", []):
+                    yield f"data: {_json.dumps({'type': 'tool', 'tool': step.get('tool'), 'arguments': step.get('arguments')})}\n\n"
+                reply = out.get("reply", "")
+                yield f"data: {_json.dumps({'type': 'token', 'delta': reply, 'tokens_so_far': 1, 'tokens_per_sec': 0.0, 'model': out.get('model', model)})}\n\n"
+                yield f"data: {_json.dumps({'type': 'done', 'model': out.get('model', model), 'eval_count': 0, 'tokens_per_sec': 0.0, 'total_duration_sec': 0.0, 'ram_used_gb': 0.0})}\n\n"
+            except Exception as exc:
+                yield f"data: {_json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
+        return StreamingResponse(_agent_gen(), media_type="text/event-stream")
+    normal_mode = req.mode == "chat"
+    if normal_mode:
+        citations: List[Dict[str, Any]] = []
+        context_block = ""
+        if req.use_rag:
+            hits = retrieval_engine.search(req.message, top_k=4)
+            citations = [{"filename": h["filename"], "page_number": h["page_number"], "score": h["score"]} for h in hits]
+            if hits:
+                context_block = "\n\n".join(
+                    f"[{h['filename']}, p.{h['page_number']}]\n{h['text'][:650]}" for h in hits
+                )
+        proc_block = ""
+        system = NORMAL_CHAT_SYSTEM
+    else:
+        proc_block, context_block, citations = _build_vbi_context(req.message, req.use_rag)
+        system = (
+            "You are V Business Intelligence (VBI), an offline-first executive business strategist, startup architect, "
+            "and IIT Bombay NEC competition coach. Follow VBI Procedural Router Hints, reason from first principles "
+            "(capability transfer, ODM/OEM, unit economics, CCC, GTM, risks), avoid absurd gimmicks, cite relevant "
+            "local sources as [filename, p.X], separate facts from assumptions, and never claim live internet access."
+            + REPLY_CRAFT
+        )
+
+    parts = [proc_block] if proc_block else []
+    if context_block:
+        parts.append(f"Local Knowledge Context:\n{context_block}")
+    parts.append(f"User Question: {req.message}")
+    prompt = "\n\n".join(parts)
 
     def _event_gen():
         yield f"data: {_json.dumps({'type': 'citations', 'citations': citations})}\n\n"
         try:
-            for chunk in ollama_client.generate_stream(prompt=prompt, model=model, system=system):
+            for chunk in ollama_client.generate_stream(prompt=prompt, model=model, system=system, max_tokens=1400):
                 yield f"data: {_json.dumps(chunk)}\n\n"
         except Exception as exc:
             yield f"data: {_json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
@@ -640,6 +1010,7 @@ def _execute_local_council(req: CouncilRequest) -> Dict[str, Any]:
             model=model,
             system="You are Council Member 1 (NEC Strategist & Proposer). Be concrete, cite [filename, p.X] where available, and never fabricate metrics.",
             temperature=0.4,
+            max_tokens=1100,
             fallback_to_ollama=(req.backend != "airllm"),
         )
         proposer_text = r1.get("response", "")
@@ -658,6 +1029,7 @@ def _execute_local_council(req: CouncilRequest) -> Dict[str, Any]:
             model=model,
             system="You are Council Member 2 (Red-Team Critic). Be ruthless, evidence-driven, and expose hidden risks.",
             temperature=0.2,
+            max_tokens=900,
             fallback_to_ollama=(req.backend != "airllm"),
         )
         critic_text = r2.get("response", "")
@@ -676,6 +1048,7 @@ def _execute_local_council(req: CouncilRequest) -> Dict[str, Any]:
             model=model,
             system="You are Council Member 3 (Executive Judge). Weigh both sides objectively and output clean JSON.",
             temperature=0.25,
+            max_tokens=800,
             fallback_to_ollama=(req.backend != "airllm"),
         )
         judge_raw = r3.get("response", "")
@@ -714,6 +1087,83 @@ def _execute_local_council(req: CouncilRequest) -> Dict[str, Any]:
         }
     finally:
         resource_manager.release_workload()
+
+
+# --- Quick Access (macOS companion) ---
+class QuickAccessOptions(BaseModel):
+    use_memory: bool = True
+    use_rag: bool = True
+    allow_tools: bool = False
+    save_to_notes: bool = True
+    save_to_file: bool = True
+
+
+class QuickAccessRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=25000)
+    mode: str = "chat"  # "chat" | "coach" | "council" | "agent"
+    conversation_id: Optional[str] = None
+    options: QuickAccessOptions = Field(default_factory=QuickAccessOptions)
+
+
+def _qa_title(prompt: str) -> str:
+    words = prompt.strip().split()
+    title = " ".join(words[:9])
+    return (title[:60].rstrip() + "…") if len(title) > 60 else title
+
+
+@app.post("/api/v1/quick-access/run")
+def quick_access_run(req: QuickAccessRequest) -> Dict[str, Any]:
+    """Quick Access endpoint — delegates to the existing VBI ask/council/agent paths."""
+    prompt = req.prompt.strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+    mode = req.mode if req.mode in {"chat", "coach", "council", "agent"} else "chat"
+    started = datetime.now().astimezone()
+    try:
+        if mode == "council":
+            cres = _execute_local_council(
+                CouncilRequest(topic=prompt, use_rag=req.options.use_rag)
+            )
+            j = cres.get("judge", {}).get("structured", {})
+            sections = [str(j.get("verdict") or cres.get("judge", {}).get("content") or "")]
+            for label, key in (("Key strengths", "key_strengths"), ("Critical fixes", "critical_fixes"), ("Next actions", "next_actions")):
+                items = j.get(key) or []
+                if items:
+                    sections.append(f"**{label}:**\n" + "\n".join(f"- {i}" for i in items))
+            answer = "\n\n".join(s for s in sections if s)
+            model = cres.get("model")
+            citations = cres.get("citations", [])
+        else:
+            conv_id = req.conversation_id if req.options.use_memory else None
+            ares = ask_v(ChatRequest(
+                message=prompt,
+                conversation_id=conv_id,
+                mode=mode,
+                use_rag=req.options.use_rag,
+            ))
+            answer = ares.get("reply", "")
+            model = ares.get("model")
+            citations = ares.get("citations", [])
+        finished = datetime.now().astimezone()
+        if not answer.strip():
+            raise HTTPException(status_code=502, detail="Empty response from inference engine")
+        return {
+            "request_id": f"vbi-qa-{uuid.uuid4().hex[:12]}",
+            "status": "completed",
+            "title": _qa_title(prompt),
+            "answer": answer,
+            "mode": mode,
+            "model": model,
+            "started_at": started.isoformat(),
+            "finished_at": finished.isoformat(),
+            "elapsed_ms": int((finished - started).total_seconds() * 1000),
+            "citations": citations,
+            "error": None,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail={"error": str(exc)})
 
 
 @app.post("/api/council/run")
@@ -1125,7 +1575,7 @@ def mlx_run(req: MLXRunRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-# --- Hermes 5-Skill Router, Deterministic Calc Tool & NEC Simulators ---
+# --- NEC Simulators & Rubric Grader (deterministic calc lives at /api/tools/calc) ---
 class CalcToolRequest(BaseModel):
     formula_id: str
     params: Dict[str, float] = {}
@@ -1136,12 +1586,6 @@ class BattlePackRequest(BaseModel):
     title: str = "NEC Venture Battle Pack"
     prompt: str
     track: str = "advanced"
-    model: Optional[str] = None
-
-
-class HermesRouteRequest(BaseModel):
-    query: str
-    params: Dict[str, Any] = {}
     model: Optional[str] = None
 
 
@@ -1169,15 +1613,6 @@ def api_run_calc_tool(req: CalcToolRequest) -> Dict[str, Any]:
     from finance.calculator_tool import run_calculator_tool
     merged = {**req.inputs, **req.params}
     return run_calculator_tool(req.formula_id, merged)
-
-
-@app.post("/api/hermes/route")
-def api_hermes_route(req: HermesRouteRequest) -> Dict[str, Any]:
-    from agents.hermes_router import execute_hermes_skill
-    try:
-        return execute_hermes_skill(req.query, req.params, req.model)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @app.post("/api/nec/simulator")

@@ -1,0 +1,9 @@
+{
+  "_comment": "Copy to ~/.config/vbi-quick-access/backend.json — describes the VBI FastAPI backend Quick Access talks to.",
+  "url": "http://127.0.0.1:8001",
+  "health_endpoint": "/api/ping",
+  "quick_access_endpoint": "/api/v1/quick-access/run",
+  "status_endpoint": "/api/status",
+  "launch": "VBI_REPO/scripts/launch.sh (uvicorn app.server:app --host 127.0.0.1 --port 8001)",
+  "notes": "Backend is a SEPARATE project (V-Business-Intelligence). This file only stores connection details — no backend source lives in this repo."
+}

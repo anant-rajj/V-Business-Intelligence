@@ -181,6 +181,7 @@ class OllamaClient:
         num_ctx: Optional[int] = None,
         temperature: float = 0.3,
         think: bool = False,
+        max_tokens: Optional[int] = None,
     ) -> Iterator[Dict[str, Any]]:
         """Stream NDJSON tokens with live tokens/sec telemetry from local Ollama."""
         acq_ok, acq_msg = resource_manager.acquire_workload("inference")
@@ -204,6 +205,7 @@ class OllamaClient:
                 "options": {
                     "num_ctx": ctx,
                     "temperature": temperature,
+                    **({"num_predict": max_tokens} if max_tokens else {}),
                 },
             }
             if system:
@@ -255,6 +257,7 @@ class OllamaClient:
         temperature: float = 0.3,
         think: bool = False,
         max_tokens: Optional[int] = None,
+        images: Optional[List[str]] = None,
         **_ignored: Any,
     ) -> Dict[str, Any]:
         acq_ok, acq_msg = resource_manager.acquire_workload("inference")
@@ -269,9 +272,12 @@ class OllamaClient:
                 raise OllamaOfflineError(f"Resource check failed: {msg}")
             ctx = min(max(num_ctx or settings.DEFAULT_NUM_CTX, 512), settings.MAX_NUM_CTX)
 
+            chat_messages = [dict(m) for m in messages]
+            if images and chat_messages:
+                chat_messages[-1]["images"] = images
             payload = {
                 "model": target_model,
-                "messages": messages,
+                "messages": chat_messages,
                 "stream": False,
                 "think": think,
                 "keep_alive": settings.OLLAMA_KEEP_ALIVE,

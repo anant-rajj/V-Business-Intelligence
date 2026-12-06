@@ -13,5 +13,28 @@ logs/
 outputs/*
 !outputs/demo_nec_showcase/
 
+# Local Cloned Playbook Repos (distilled into knowledge_library/playbooks/)
+repos/*
+!repos/MANIFEST.md
+
 # macOS
 .DS_Store
+
+# --- Publication hygiene (added for GitHub release) ---
+# Personal / machine-local data — never publish
+VBI-HANDOFF.md
+uploads/
+knowledge_library/uploaded/
+knowledge_library/encyclopedia_pdfs/
+knowledge_library/**/*.pdf
+
+# Caches, user assets & generated versions (regenerable)
+presentations/templates_cache/
+presentations/user_templates/
+presentations/versions/
+
+# macOS companion build artifacts (already covered by macos/.gitignore, belt & braces)
+*.app/
+
+# Third-party vendored skill repos (re-clonable upstream; kept as local gitlinks otherwise)
+skills/vendor/

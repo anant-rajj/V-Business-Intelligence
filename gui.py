@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/Users/anantraj/Desktop/NECCC/V-Business-Intelligence/.venv/bin/python
 """VBI GUI — native macOS window for V Business Intelligence.
 
 Opens the VBI web UI inside a native WKWebView window (no browser chrome).
@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -38,7 +39,7 @@ SERVER_ENV = {
 
 def server_up(url: str) -> bool:
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/status", timeout=2) as r:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/ping", timeout=10) as r:
             return r.status == 200
     except Exception:
         return False
@@ -104,9 +105,26 @@ def main() -> int:
         height=900,
         min_size=(1024, 640),
     )
+
+    def _post(path: str, payload: dict) -> None:
+        try:
+            req = urllib.request.Request(
+                url.rstrip("/") + path,
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=5)
+        except Exception:
+            pass
+
+    _post("/api/system/presence", {"state": "open"})
     try:
         webview.start(gui="cocoa", debug=False)
     finally:
+        # App closed: tell background jobs to sleep and free the model from RAM.
+        _post("/api/system/presence", {"state": "closed"})
+        _post("/api/models/unload", {})
         # Keep the server running after the window closes (it's a service).
         if proc is not None:
             pass

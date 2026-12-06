@@ -157,6 +157,7 @@ class HybridRetrievalEngine:
         top_k: int = 6,
         category: Optional[str] = None,
         semantic_weight: float = 0.65,
+        min_semantic_score: float = 0.32,
     ) -> List[Dict[str, Any]]:
         total_chunks = self._collection.count()
         if total_chunks == 0 or not query.strip():
@@ -250,6 +251,10 @@ class HybridRetrievalEngine:
                 }
             )
         ranked.sort(key=lambda x: (-x["score"], x["chunk_id"]))
+        ranked = [
+            r for r in ranked
+            if r["semantic_score"] >= min_semantic_score or r["keyword_score"] >= 0.25
+        ]
 
         # Optional local CrossEncoder reranking if cached locally
         reranker_dir = settings.EMBEDDINGS_DIR / "bge-reranker-base"

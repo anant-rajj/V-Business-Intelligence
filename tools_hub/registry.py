@@ -10,10 +10,41 @@ from retrieval.engine import retrieval_engine
 
 
 SKILL_SEARCH_ROOTS = [
+    Path(__file__).resolve().parent.parent / "skills",
     Path.home() / ".gemini" / "config" / "skills",
     Path.home() / ".gemini" / "config" / "plugins",
     Path.home() / ".gemini" / "antigravity-cli" / "builtin" / "skills",
 ]
+
+# Only surface skills relevant to VBI's domain (entrepreneurship, NEC, business,
+# local LLMs, research, document/presentation work). Everything else discovered
+# on the machine is hidden from the hub.
+# Strong domain keywords: a scanned skill must match at least one of these to
+# surface in the hub. Generic words (model, task, doc...) are too permissive.
+SKILL_RELEVANCE_KEYWORDS = (
+    "entrepreneur", "startup", "business", "nec", "ecell", "venture",
+    "pitch", "finance", "fundrais", "marketing", "go-to-market", "gtm",
+    "canvas", "unit econ", "swot", "porter", "pricing", "revenue",
+    "llm", "ollama", "inference", "quantiz", "kv cache", "speculative",
+    "rag", "retrieval", "openalex", "pubmed", "arxiv", "literature_search",
+    "pitch deck", "slide", "presentation design",
+)
+SKILL_BLOCKLIST = (
+    "chembl", "chemistry", "pubchem", "rdkit", "cheminformatics",
+    "bigquery", "bigtable", "gcp-", "gcs-", "google-cloud", "firebase",
+    "firestore", "dataform", "dbt-", "cloud-databases", "data-pipelines",
+    "spark", "airflow", "composer", "dataflow", "lakehouse", "notebook",
+    "chrome-devtools", "a11y-debugging", "cookie-debugging", "lcp",
+    "memory-leak", "troubleshooting", "extension_to_functions",
+    "hermes", "swan", "music", "device-hub", "compose-preview",
+    "credentials", "rapid-solver", "plugin-manager", "file-transfer",
+    "schema-mapping", "resource-attribution", "discover-assets",
+    "mcp-region", "python-dependencies", "dak-setup", "autocleaning",
+    "gemini", "dart-", "flutter", "gdocs", "gdrive", "gsheets", "gslides",
+    "genie", "antigravity", "migrate-", "run-workflow", "ui-plugin",
+    "automation", "generative_ui", "plugin", "workflow_skill",
+    "biorxiv", "europepmc",
+)
 
 SAFE_CLI_TOOLS = [
     {"name": "rtk", "desc": "Rust Token Killer — CLI proxy minimizing LLM token usage"},
@@ -38,13 +69,24 @@ def list_installed_tools() -> List[Dict[str, Any]]:
     return tools
 
 
+def _skill_relevant(name: str, desc: str, curated: bool) -> bool:
+    if curated:
+        return True
+    low = f"{name} {desc}".lower()
+    if any(b in low for b in SKILL_BLOCKLIST):
+        return False
+    return any(k in low for k in SKILL_RELEVANCE_KEYWORDS)
+
+
 def discover_skills(limit: int = 80) -> List[Dict[str, str]]:
-    """Scan local Antigravity skill directories for SKILL.md manifests."""
+    """Scan local skill directories for SKILL.md manifests, filtered to VBI-relevant skills."""
     skills: List[Dict[str, str]] = []
     seen = set()
+    curated_root = SKILL_SEARCH_ROOTS[0]
     for root in SKILL_SEARCH_ROOTS:
         if not root.exists():
             continue
+        curated = root == curated_root
         for md in sorted(root.rglob("SKILL.md")):
             if len(skills) >= limit:
                 break
@@ -67,6 +109,8 @@ def discover_skills(limit: int = 80) -> List[Dict[str, str]]:
                             break
             except Exception:
                 pass
+            if not _skill_relevant(name, desc, curated):
+                continue
             skills.append({"name": name, "path": str(md), "description": desc[:160]})
     return skills
 

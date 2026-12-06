@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     # Local Ollama Inference (tuned for 16 GB Unified RAM, 10-12 GB model budget)
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     DEFAULT_BACKEND: str = "ollama"
-    DEFAULT_MODEL: str = "vbi-nec-coach:latest"
+    DEFAULT_MODEL: str = "vbi-coach-gemma:latest"
     FAST_MODEL: str = "qwen2.5:1.5b"
     MODEL_RAM_BUDGET_GB: float = 12.0
     DEFAULT_NUM_CTX: int = 4096
@@ -47,13 +47,13 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL_NAME: str = "BAAI/bge-small-en-v1.5"
     EMBEDDING_LOCAL_PATH: Path = BASE_DIR / "models" / "embeddings" / "bge-small-en-v1.5"
 
-    # Resource Management (16 GB Unified RAM + 512 GB SSD MacBook)
-    TOTAL_RAM_GB: float = 16.0
-    TOTAL_SSD_GB: float = 512.0
-    RAM_WARNING_PERCENT: float = 85.0
+    # Resource Management (24 GB Unified RAM + 926 GB SSD MacBook Air M5)
+    TOTAL_RAM_GB: float = 24.0
+    TOTAL_SSD_GB: float = 926.0
+    RAM_WARNING_PERCENT: float = 88.0
     RAM_CRITICAL_PERCENT: float = 94.0
-    MAX_SWAP_GB: float = 4.0
-    SWAP_BLOCK_GB: float = 10.0
+    MAX_SWAP_GB: float = 6.0
+    SWAP_BLOCK_GB: float = 14.0
     MIN_FREE_DISK_GB: float = 50.0
 
     # Chunking

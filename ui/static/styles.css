@@ -35,11 +35,11 @@ body {
 }
 .brand { display: flex; align-items: center; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
 .brand-mark {
-  width: 36px; height: 36px; border-radius: 8px;
-  background: #ffffff;
+  width: 36px; height: 36px; border-radius: 8px; overflow: hidden;
+  background: #F4F4F5;
   display: flex; align-items: center; justify-content: center;
-  font-weight: 800; font-size: 18px; color: #0d0d0d;
 }
+.brand-mark svg { width: 100%; height: 100%; display: block; }
 .brand-title { font-weight: 700; font-size: 14px; }
 .brand-sub { font-size: 11px; color: var(--muted); }
 
@@ -190,3 +190,15 @@ pre.md-out { white-space: pre-wrap; font-family: inherit; font-size: 13.5px; lin
 .calc-result-box { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-top: 16px; }
 .calc-result-val { font-size: 26px; font-weight: 700; color: #ffffff; }
 .calc-formula-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: var(--muted); background: var(--bg); padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); margin-top: 8px; }
+.att-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0 0; }
+.att-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--surface2, #f3efe8); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font-size: 12px; }
+.att-chip button { background: none; border: none; cursor: pointer; font-size: 14px; line-height: 1; color: var(--muted); padding: 0 2px; }
+.chat-input-row button.btn-ghost { align-self: flex-end; margin-bottom: 4px; }
+.md-table { border-collapse: collapse; margin: 10px 0; font-size: 13px; width: 100%; }
+.md-table th, .md-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
+.md-table th { background: var(--surface2, #f3efe8); font-weight: 600; }
+.md-code { background: var(--surface2, #f3efe8); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; white-space: pre-wrap; }
+.msg p { margin: 6px 0; }
+.msg ul, .msg ol { margin: 6px 0; padding-left: 22px; }
+.msg h1,.msg h2,.msg h3,.msg h4 { margin: 12px 0 6px; }
+.msg hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }

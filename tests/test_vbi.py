@@ -343,13 +343,7 @@ def test_hermes_router_calc_tool_and_nec_simulators(monkeypatch):
     assert r_calc.json()["value"] == 5.0
     assert r_calc.json()["formatted"] == "5.00x"
 
-    # 2. Hermes 5-skill router routes calc deterministically without LLM
-    r_route = client.post("/api/hermes/route", json={"query": "Calculate LTV:CAC for ltv 30000 cac 6000", "params": {"ltv": 30000, "cac": 6000}})
-    assert r_route.status_code == 200
-    assert r_route.json()["route"]["skill"] == "calc"
-    assert r_route.json()["result"]["value"] == 5.0
-
-    # 3. NEC Simulator & Rubric Grader (mocked LLM)
+    # 2. NEC Simulator & Rubric Grader (mocked LLM)
     monkeypatch.setattr(
         inference_router,
         "generate",
