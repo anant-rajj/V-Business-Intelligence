@@ -27,7 +27,7 @@ from presentations.ai_creator import (
     understand_request,
     validate_and_repair_slides,
 )
-from presentations.ppt_mcp_client import generate_pitch_desk
+from presentations.ppt_mcp_client import PowerPointMCPError, generate_pitch_desk
 
 from .chart_selector import audit_deck_slides
 from .deck_editor import edit_existing_deck
@@ -59,7 +59,7 @@ def run_intelligence_engine(
     *,
     template_path: Optional[str] = None,
     editing_scope: Optional[str] = None,
-    render_engine: str = "python_pptx",
+    render_engine: str = "powerpoint_mcp",
     slide_count: Optional[int] = None,
     progress_cb: ProgressCB = None,
 ) -> Dict[str, Any]:
@@ -111,6 +111,23 @@ def run_intelligence_engine(
             "question": clarification_question(n),
             "slide_count": n,
         }
+
+    # Pre-flight: PowerPoint MCP requires PowerPoint.app — fail fast instead of
+    # spending minutes generating content that cannot be executed.
+    if req.render_engine == "powerpoint_mcp":
+        from presentations.ppt_mcp_client import find_powerpoint_app
+        if find_powerpoint_app() is None:
+            return {
+                "success": False,
+                "needs_powerpoint_mcp": True,
+                "error": "Microsoft PowerPoint.app is not installed on this Mac — "
+                         "native PowerPoint MCP execution is unavailable.",
+                "execution": {
+                    "success": False, "mcp_connected": False,
+                    "opened_in_powerpoint": False, "open_method": "none",
+                    "errors": ["PowerPoint.app not installed"],
+                },
+            }
 
     _emit(progress_cb, "Understanding objective, audience & depth...", 8)
     brief, model_used = understand_request(clean)
@@ -188,9 +205,41 @@ def run_intelligence_engine(
     }
     spec_path = run_dir / "plan_and_report.json"
     spec_path.write_text(json.dumps(deck_spec, indent=2), encoding="utf-8")
-    target_pptx = run_dir / f"{slug}.pptx"
+    # Canonical user-facing location: ~/Documents/VBI/Presentations/YYYY/MM/
+    now = datetime.now()
+    deck_dir = Path(settings.PRESENTATIONS_DIR) / f"{now.year}" / f"{now.month:02d}"
+    deck_dir.mkdir(parents=True, exist_ok=True)
+    target_pptx = (deck_dir / f"{slug}_{stamp}.pptx").resolve()
 
-    render_res = generate_pitch_desk(deck_spec, mode=req.render_engine, filename=str(target_pptx))
+    try:
+        render_res = generate_pitch_desk(deck_spec, mode=req.render_engine, filename=str(target_pptx))
+    except PowerPointMCPError as exc:
+        # Honest blocker: content was prepared, execution requires PowerPoint MCP.
+        execution = {
+            "success": False,
+            "presentation_title": brief["title"],
+            "slide_count": len(slides),
+            "saved_path": None,
+            "save_confirmed": False,
+            "opened_in_powerpoint": False,
+            "open_method": "none",
+            "mcp_connected": False,
+            "charts_created": chart_audit["charts_kept"],
+            "tables_created": sum(1 for s in slides if s.get("table")),
+            "sources_verified": ledger_summary["verified"],
+            "errors": [str(exc)],
+        }
+        return {
+            "success": False,
+            "error": str(exc),
+            "needs_powerpoint_mcp": True,
+            "title": brief["title"],
+            "slide_count": len(slides),
+            "slides": slides,
+            "execution": execution,
+            "run_dir": str(run_dir),
+            "spec_path": str(spec_path),
+        }
     pptx_path = Path(render_res["filepath"])
     pdf_path = Path(render_res["pdf_filepath"]) if render_res.get("pdf_filepath") else None
 
@@ -218,6 +267,23 @@ def run_intelligence_engine(
         engine=render_res.get("engine", req.render_engine),
         warnings=list(qc.get("warnings") or []),
     )
+
+    execution = {
+        "success": True,
+        "presentation_id": pptx_path.stem,
+        "presentation_title": brief["title"],
+        "slide_count": len(slides),
+        "saved_path": str(pptx_path),
+        "save_confirmed": bool(render_res.get("save_confirmed", pptx_path.exists())),
+        "opened_in_powerpoint": bool(render_res.get("opened_in_powerpoint", False)),
+        "open_method": render_res.get("open_method", "none"),
+        "mcp_connected": bool(render_res.get("mcp_connected", req.render_engine == "powerpoint_mcp")),
+        "charts_created": chart_audit["charts_kept"],
+        "tables_created": sum(1 for s in slides if s.get("table")),
+        "sources_verified": ledger_summary["verified"],
+        "errors": [],
+        "engine": render_res.get("engine", req.render_engine),
+    }
 
     report_path = run_dir / "intelligence_report.json"
     report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
@@ -249,10 +315,16 @@ def run_intelligence_engine(
         "explicit_slide_briefs": [b.model_dump() for b in briefs],
         "models_used": {"primary": model_used},
         "slide_count": len(slides),
+        "execution": execution,
     }
 
 
 def _find_latest_deck() -> Optional[Path]:
-    settings.OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-    decks = sorted(settings.OUTPUTS_DIR.glob("**/*.pptx"), key=lambda p: p.stat().st_mtime, reverse=True)
-    return decks[0] if decks else None
+    """Most recent .pptx across the user-facing Presentation dir and outputs."""
+    candidates = []
+    for base in (Path(settings.PRESENTATIONS_DIR), settings.OUTPUTS_DIR):
+        if base.exists():
+            candidates.extend(base.glob("**/*.pptx"))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.stat().st_mtime)

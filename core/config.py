@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     KNOWLEDGE_LIBRARY_DIR: Path = BASE_DIR / "knowledge_library"
     DATASETS_DIR: Path = BASE_DIR / "datasets"
     OUTPUTS_DIR: Path = BASE_DIR / "outputs"
+    # User-facing deck output: ~/Documents/VBI/Presentations (override via env)
+    PRESENTATIONS_DIR: Path = Path.home() / "Documents" / "VBI" / "Presentations"
     DATABASE_DIR: Path = BASE_DIR / "database"
     CHROMA_DIR: Path = BASE_DIR / "database" / "chroma"
     SQLITE_PATH: Path = BASE_DIR / "database" / "vbi.db"
