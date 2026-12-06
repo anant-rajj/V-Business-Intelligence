@@ -54,6 +54,51 @@ def _emit(cb: ProgressCB, msg: str, pct: int) -> None:
         cb(msg, pct)
 
 
+def _think_strategic_contract(
+    prompt: str, brief: Dict[str, Any], vault_hits: List[Dict[str, Any]]
+) -> str:
+    """Dedicated prose-first thinking pass (no JSON constraint) before slide writing.
+
+    Forces the local model to reason like a senior strategist/partner:
+    Thesis -> MECE Argument Pillars -> Quantitative Logic -> Objections & Rebuttals.
+    """
+    from inference.ollama_client import ollama_client
+    from core.database import db
+    from core.config import settings
+
+    model = db.get_setting("active_model", settings.DEFAULT_MODEL)
+    vault_block = (
+        "\n".join(f"- [{h.get('source', 'vault')}]: {str(h.get('excerpt', ''))[:300]}" for h in vault_hits[:5])
+        if vault_hits
+        else "No external Knowledge Vault excerpts; mark any illustrative figures clearly."
+    )
+    sys_prompt = (
+        "You are a senior strategy partner preparing a presentation brief before any slides are written. "
+        "Think deeply and concisely in structured markdown (NO JSON). Produce exactly these 4 sections:\n"
+        "## THESIS\nOne crisp sentence stating the core claim and causal mechanism.\n"
+        "## MECE ARGUMENT PILLARS\n3-5 mutually exclusive pillars; for each, state the claim and the specific metric/evidence that proves it.\n"
+        "## QUANTITATIVE & VISUAL PLAN\nWhich slides need a table, chart (column/line/bar/pie/waterfall), or conversion funnel, and what exact dimensions they compare.\n"
+        "## OBJECTIONS & REBUTTALS\n3 likely investor/jury objections and the concrete rebuttal each slide must address."
+    )
+    user_p = (
+        f"Request: {prompt}\n"
+        f"Title: {brief.get('title', '')} | Audience: {brief.get('audience', '')} | Category: {brief.get('category', '')}\n"
+        f"Evidence:\n{vault_block}"
+    )
+    try:
+        res = ollama_client.generate(
+            prompt=user_p,
+            model=model,
+            system=sys_prompt,
+            temperature=0.25,
+            max_tokens=360,
+            think=False,
+        )
+        return str(res.get("response") or "").strip()
+    except Exception:
+        return ""
+
+
 def run_intelligence_engine(
     prompt: str,
     *,
@@ -144,7 +189,10 @@ def run_intelligence_engine(
     _emit(progress_cb, "Selecting visual identity...", 28)
     design = select_design_identity(brief)
 
-    _emit(progress_cb, "Architecting story & slide plan...", 38)
+    _emit(progress_cb, "Thinking through thesis, MECE flow & objections...", 32)
+    strategic_contract = _think_strategic_contract(clean, brief, vault_hits)
+
+    _emit(progress_cb, "Architecting story & slide plan...", 42)
     arc = infer_arc(brief.get("category", ""), clean)
     if briefs:
         outline = build_explicit_outline(
@@ -158,8 +206,8 @@ def run_intelligence_engine(
     else:
         outline = plan_outline(clean, brief, vault_hits)
 
-    _emit(progress_cb, "Writing slide content (local model, batched)...", 50)
-    slides = generate_slides_content(clean, brief, outline, design, vault_hits)
+    _emit(progress_cb, "Writing slide content (local model, batched)...", 52)
+    slides = generate_slides_content(clean, brief, outline, design, vault_hits, strategic_contract=strategic_contract)
 
     _emit(progress_cb, "Auditing chart selection & data provenance...", 68)
     chart_audit = audit_deck_slides(slides)
@@ -189,6 +237,7 @@ def run_intelligence_engine(
     deck_spec = {
         "prompt": clean,
         "brief": brief,
+        "strategic_contract": strategic_contract,
         "title": brief["title"],
         "subtitle": brief["subtitle"],
         "theme_id": design["theme_id"],
@@ -210,6 +259,7 @@ def run_intelligence_engine(
     deck_dir = Path(settings.PRESENTATIONS_DIR) / f"{now.year}" / f"{now.month:02d}"
     deck_dir.mkdir(parents=True, exist_ok=True)
     target_pptx = (deck_dir / f"{slug}_{stamp}.pptx").resolve()
+    target_pptx.with_suffix(".spec.json").write_text(json.dumps(deck_spec, indent=2), encoding="utf-8")
 
     try:
         render_res = generate_pitch_desk(deck_spec, mode=req.render_engine, filename=str(target_pptx))

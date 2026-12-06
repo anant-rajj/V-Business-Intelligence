@@ -96,6 +96,10 @@ def is_presentation_request(text: str) -> bool:
     # informational ("give me ideas for a PPT", "what makes a good deck").
     if _WEAK_CREATE.search(t) and not _INFO_VETO.search(t):
         return True
+    # Direct topic phrases like "powerpoint on EVs", "pitch deck for SaaS", "ppt: quick commerce"
+    if not _INFO_VETO.search(t) and not _EDIT_VERB.search(t):
+        if re.search(r"\b(?:powerpoint|pptx?|slide\s?deck|pitch\s?deck|deck|presentation|slides?)\s*(?::|on|for|about|covering|regarding)\s+\S+", t, re.I):
+            return True
     return (
         detect_slide_count(t) is not None
         and len(t) < 120
@@ -240,6 +244,9 @@ def build_deck_summary(result: Dict[str, Any], opened: bool) -> str:
             sub = str(s.get("subtitle") or "").strip()
             if sub:
                 lines.append(f"*{sub}*")
+            lead = str(s.get("lead_paragraph") or "").strip()
+            if lead:
+                lines.append(lead)
             for b in (s.get("bullets") or [])[:5]:
                 b_txt = str(b).strip()
                 if b_txt:
