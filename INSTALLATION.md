@@ -1,65 +1,82 @@
 # Installation — V Business Intelligence
 
-One platform, optional components. The installer detects what exists and
-reuses it — nothing is downloaded twice.
+One command installs the whole platform. Every step is idempotent — existing
+installs are detected and reused, nothing downloads twice.
 
-## Component map
+## Quick start
 
-| Component | Install via | Produces |
+```bash
+git clone https://github.com/anant-rajj/V-Business-Intelligence.git
+cd V-Business-Intelligence
+
+./scripts/install.sh     # complete platform install
+./scripts/doctor.sh      # verify every component
+./scripts/launch.sh      # backend + Quick Access companion
+```
+
+## What `install.sh` does
+
+| Step | Component | Details |
 |---|---|---|
-| Backend venv + deps | `scripts/install.sh` | `.venv/` with pinned `requirements.txt` |
-| Embedding model | `scripts/install.sh` | `models/embeddings/bge-small-en-v1.5` (~100 MB, once) |
-| Inference runtime | `macos/VBIQuickAccess/scripts/install_runtime.sh` (or `brew install ollama`) | Ollama @ `127.0.0.1:11434` |
-| LLM weights | `macos/VBIQuickAccess/scripts/install_model.sh` | `gemma4:12b` + `vbi-coach-gemma:latest` (~8 GB, once) |
-| Backend service | `scripts/launch.sh` | FastAPI @ `127.0.0.1:8001` |
-| Quick Access app | `macos/VBIQuickAccess/scripts/setup.sh` | `VBIQuickAccess.app` + LaunchAgent |
+| A | Environment | arm64, macOS ≥13, RAM ≥16 GB recommended, disk ≥20 GB |
+| B | Backend env | `.venv` on Python 3.11 + pinned `requirements.txt` (uv or Homebrew bootstrap) |
+| C | Embedding model | `BAAI/bge-small-en-v1.5` → `models/embeddings/` (~100 MB, once) — powers hybrid RAG |
+| D | **Generative runtime + model** | Ollama install/reuse → `ollama pull gemma4:12b` (~8 GB weights) → `ollama create vbi-coach-gemma:latest` from `macos/VBIQuickAccess/config/vbi-coach-gemma.Modelfile` |
+| E | PowerPoint MCP | Ensures `.venv_ppt_mcp/bin/ppt-mcp` exists (installs `ppt-mcp` + `python-pptx` via uv if missing) |
+| F | Quick Access companion | Runs `macos/VBIQuickAccess/scripts/setup.sh` — builds `.app`, writes config, verifies |
+| G | Verification | Backend `/api/ping`, Ollama `/api/tags`, model presence |
 
-## Full setup (backend platform)
+Flags: `--backend-only`/`--no-companion` skips step F · `--skip-models` skips
+the ~8 GB weight download (steps D) · `-h` for usage.
+
+## What gets installed where
+
+| Artifact | Location |
+|---|---|
+| Python env | `.venv/` (gitignored) |
+| LLM weights | `~/.ollama/models` (~8 GB, shared by backend + companion) |
+| Embedding model | `models/embeddings/bge-small-en-v1.5` (gitignored) |
+| Backend DB | `database/` (gitignored) |
+| Companion app | `macos/VBIQuickAccess/VBIQuickAccess.app` (gitignored build output) |
+| Companion config | `~/.config/vbi-quick-access/` + `defaults` key `vbi.backendURL` |
+| ppt-mcp env | `.venv_ppt_mcp/` (gitignored) |
+
+## Launch
 
 ```bash
-./scripts/install.sh     # uv venv (py3.11) + pinned deps + embedding model
-./scripts/launch.sh      # starts API; Ctrl+C to stop
-python gui.py            # optional native window (auto-starts server)
+./scripts/launch.sh       # companion + backend, backend in foreground
+./scripts/launch_vbi.sh   # backend (daemon) + companion + opens web UI
+./scripts/stop.sh         # stop backend + unload Ollama models
 ```
 
-`launch.sh` exports the offline environment (`VBI_OFFLINE_MODE`, HF offline
-flags, Ollama memory guards) — use it rather than bare `uvicorn` so resource
-limits apply.
+Ports (verified consistent): backend **127.0.0.1:8001**, Ollama
+**127.0.0.1:11434**, companion reads `vbi.backendURL` (default :8001).
 
-## Quick Access companion
+## PowerPoint MCP — honest status
 
-```bash
-cd macos/VBIQuickAccess
-./scripts/setup.sh       # doctor → ollama → model → backend detect → build → verify
-```
-
-`setup.sh` will:
-
-1. Check hardware (Apple Silicon, macOS ≥13, RAM ≥16 GB, disk ≥20 GB)
-2. Install/reuse Ollama
-3. Pull `gemma4:12b` and create `vbi-coach-gemma:latest` from the shipped Modelfile
-4. Detect this repo as the backend (`find_vbi_repo`, or `VBI_REPO=/path`)
-   and provision its `.venv` + embeddings if missing
-5. Write `~/.config/vbi-quick-access/` and set `vbi.backendURL`
-6. `swift build` + bundle `VBIQuickAccess.app` (`LSUIElement`)
-7. Run `verify_installation.sh` — 14 checks must pass
-
-Individual scripts: `doctor.sh`, `install_runtime.sh`, `install_model.sh`,
-`install_backend.sh`, `start_backend.sh`, `verify_installation.sh`,
-`uninstall.sh [--purge-models]`.
+- **Offline `.pptx` engine** (`python_pptx`): fully works — create, inspect,
+  add/update slides, export PDF. No permissions needed.
+- **Live PowerPoint editing** (`powerpoint_mcp` mode): requires
+  **Microsoft PowerPoint.app installed** and a one-time macOS permission grant
+  (Full Disk Access / Automation) for the host process. The installer cannot
+  bypass this — `ppt_mcp_client.check_powerpoint_permissions()` reports status.
+  On machines without PowerPoint.app, decks still generate via python-pptx.
 
 ## Offline / air-gapped
 
-- `ollama pull gemma4:12b` is the only large download; copy `~/.ollama/models`
-  between Macs or pre-seed it.
-- Backend runs fully offline once deps + embedding model are present.
-- `HF_HUB_OFFLINE=1` etc. are set by `scripts/launch.sh`.
+Only two downloads matter: `gemma4:12b` weights (once) and PyPI deps (once).
+Copy `~/.ollama/models` between Macs to skip the big download; the backend
+runs fully offline afterwards (`HF_HUB_OFFLINE=1` etc.).
 
-## Verify
+## Component-only installs
+
+The companion also has its own installer for standalone use:
 
 ```bash
-curl http://127.0.0.1:8001/api/ping      # backend
-curl http://127.0.0.1:11434/api/tags     # ollama
-ollama list                              # models
-./scripts/verify_installation.sh         # companion-side full check
+cd macos/VBIQuickAccess
+./scripts/setup.sh        # detects VBI_REPO or common checkout paths
+./scripts/doctor.sh       # companion-only diagnostics
 ```
+
+But the recommended path is the root `./scripts/install.sh` — it configures
+backend, model, companion and MCP together.

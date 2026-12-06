@@ -61,29 +61,47 @@ intake → understand → Knowledge Vault → EvidenceLedger → story arc
 ## Requirements
 
 - Apple Silicon Mac, macOS 13+, **16 GB RAM** (24 GB recommended), ~20 GB disk
-- Python 3.11+ (backend venv), Swift toolchain (companion build)
+- `uv` (installed automatically via Homebrew if missing)
+- Swift toolchain for the companion (`xcode-select --install`; companion step is skipped with a warning if absent)
 - Ollama — installed by the setup scripts, not vendored
 
 ## Installation
 
 ```bash
-git clone <repo-url> V-Business-Intelligence
+git clone https://github.com/anant-rajj/V-Business-Intelligence.git
 cd V-Business-Intelligence
 
-# Full platform setup (venv + deps + embedding model)
-./scripts/install.sh
-
-# Start the backend
-./scripts/launch.sh        # → http://127.0.0.1:8001
-
-# Optional: Quick Access companion
-cd macos/VBIQuickAccess && ./scripts/setup.sh
+./scripts/install.sh       # ONE command: everything below
+./scripts/doctor.sh        # verify all components
+./scripts/launch.sh        # backend + Quick Access companion
 ```
 
-The companion installer detects an existing VBI checkout (or `VBI_REPO=…`),
-reuses the same Ollama runtime and `vbi-coach-gemma` model — nothing is
-duplicated. Model weights download once from the Ollama registry (~8 GB),
-never from git.
+`install.sh` performs the complete platform setup, idempotently:
+
+| Step | What it does |
+|---|---|
+| A | Hardware/OS check (arm64, macOS ≥13, RAM, disk) |
+| B | `.venv` (Python 3.11) + pinned `requirements.txt` |
+| C | Embedding model `bge-small-en-v1.5` for RAG (~100 MB, once) |
+| D | **Ollama runtime + generative model** — `gemma4:12b` weights (~8 GB) + `vbi-coach-gemma:latest` from the shipped Modelfile |
+| E | PowerPoint MCP (`ppt-mcp` into `.venv_ppt_mcp`) |
+| F | Quick Access companion build + installer (skipped with `--backend-only`) |
+| G | Live verification — backend ping, Ollama, model presence |
+
+Optional flags: `--backend-only`/`--no-companion` (skip the macOS app),
+`--skip-models` (deps + embeddings only, no ~8 GB download).
+
+## Launch
+
+```bash
+./scripts/launch.sh       # companion + backend (foreground uvicorn)
+./scripts/launch_vbi.sh   # everything daemonized + opens web UI
+./scripts/stop.sh         # stop backend, unload models
+```
+
+All components share **port 8001** (`/api/ping` health) and Ollama **:11434** —
+verified consistent across backend, `gui.py`, `vbi.py`, and the companion's
+`vbi.backendURL` default.
 
 Details: [INSTALLATION.md](INSTALLATION.md) ·
 [macOS companion installer](macos/VBIQuickAccess/docs/INSTALLATION.md) ·
