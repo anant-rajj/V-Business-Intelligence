@@ -263,6 +263,7 @@ def generate_slides_content(
     outline: List[Dict[str, Any]],
     design: Dict[str, Any],
     vault_hits: List[Dict[str, Any]],
+    strategic_contract: str = "",
 ) -> List[Dict[str, Any]]:
     """Stage 5: Structured batch-by-batch slide generation (never one short LLM call for whole deck)."""
     skill = get_skill(brief["category"])
@@ -288,6 +289,7 @@ def generate_slides_content(
             "You are a world-class presentation designer and domain expert (McKinsey / Sequoia / ChatGPT-grade). Generate rich, concrete, editable slide content "
             "for ONLY the requested batch of slides. Return ONLY valid JSON: {\"slides\": [...]}. "
             "Each slide object MUST contain: slide_index, visual_type, title (Action Title stating a specific conclusion or mechanism, NEVER generic filler), subtitle (1 crisp takeaway line), "
+            "lead_paragraph (1-2 substantive prose sentences explaining the strategic why/mechanism before the bullets or visual), "
             "bullets (list of 3-5 substantive strings formatted as 'Bold Lead-In: concrete mechanism, trade-off, or operational step', 14-24 words each — NEVER generic fluff like 'Empowering innovation'), "
             "kpis (list of 2-3 dicts {label, value} ONLY when real numbers exist in the request/vault — otherwise []), "
             "diagram_steps (list of 3-4 dicts {step, detail} when visual_type is diagram_flow, pyramid_funnel, or timeline_roadmap), "
@@ -302,9 +304,11 @@ def generate_slides_content(
             "MATH & METRIC LOGIC: never misinterpret metrics (e.g. NRR < 100% is net contraction, NEVER call <100% NRR 'strong' or 'high'; burn multiple > 2.0x is inefficient).\n"
             f"Density rules: {skill.density_rules}\n{mastery}\n{skill_md_excerpt}"
         )
+        contract_block = f"\nStrategic Argument Contract (follow this thesis & logic):\n{strategic_contract[:2200]}\n" if strategic_contract else ""
         user_p = (
             f"Original Request: {prompt}\n"
             f"Deck Title: {brief['title']} | Audience: {brief['audience']} | Theme: {design['theme_name']}\n"
+            f"{contract_block}"
             f"Supporting Knowledge Vault Context:\n{vault_block}\n\n"
             f"Generate full content for these {len(batch)} slides:\n"
             f"{json.dumps(batch, indent=2)}\n\nReturn JSON only."
@@ -328,6 +332,7 @@ def generate_slides_content(
                     "visual_type": s.get("visual_type") or o["visual_type"],
                     "title": str(s.get("title") or o["title"]).strip(),
                     "subtitle": str(s.get("subtitle") or (brief["subtitle"] if idx == 1 else o.get("key_message", ""))).strip(),
+                    "lead_paragraph": str(s.get("lead_paragraph") or "").strip(),
                     "bullets": [str(b).strip() for b in (s.get("bullets") or []) if str(b).strip()][:5],
                     "kpis": s.get("kpis") if isinstance(s.get("kpis"), list) else [],
                     "diagram_steps": s.get("diagram_steps") if isinstance(s.get("diagram_steps"), list) else [],

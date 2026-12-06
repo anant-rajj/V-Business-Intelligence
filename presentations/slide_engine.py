@@ -92,6 +92,12 @@ def _render_funnel_chart(slide, labels: List[str], values: List[float], title: s
         if i < len(values):
             v = values[i]
             val_txt = f": {int(v):,}" if abs(v - round(v)) < 1e-6 else f": {v:,.1f}"
+            if i > 0 and values[i - 1] > 0:
+                conv = (v / values[i - 1]) * 100.0
+                val_txt += f" ({conv:.0f}%)"
+            elif i == 0 and len(values) > 1 and v > 0:
+                overall = (values[-1] / v) * 100.0
+                val_txt += f" (100% -> {overall:.1f}% end)"
         lp.text = f"{labels[i]}{val_txt}"
         lp.font.name = "Calibri"
         lp.font.size = Pt(11)
@@ -417,7 +423,19 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
         slide.notes_slide.notes_text_frame.text = str(spec["notes"])
 
     # Clean KPI strip at top (subtle light fill, hairline border, no heavy boxes)
-    top_y = 1.45
+    top_y = 1.42
+    lead_para = str(spec.get("lead_paragraph") or "").strip()
+    if lead_para and not kpis:
+        ltb = slide.shapes.add_textbox(Inches(0.7), Inches(top_y), Inches(11.9), Inches(0.68))
+        ltf = ltb.text_frame
+        ltf.word_wrap = True
+        lp = ltf.paragraphs[0]
+        lp.text = lead_para[:260]
+        lp.font.name = "Calibri"
+        lp.font.size = Pt(12.5)
+        lp.font.color.rgb = _rgb("#334155")
+        top_y = 2.18
+
     if kpis:
         k_count = min(len(kpis), 4)
         kw = (11.9 - 0.25 * (k_count - 1)) / k_count
@@ -454,6 +472,14 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
             tbl_left, tbl_top, tbl_w = 0.7, top_y, 11.9
             tbl_h = min(5.0, max(1.6, 0.55 * rows_n))
         tbl = slide.shapes.add_table(rows_n, cols_n, Inches(tbl_left), Inches(tbl_top), Inches(tbl_w), Inches(tbl_h)).table
+        # Auto-size columns proportionally to max text length so columns stay cleanly arranged
+        col_weights = [
+            max([len(str(table_data[r][c])) for r in range(rows_n)] + [6])
+            for c in range(cols_n)
+        ]
+        total_w = sum(col_weights) or 1
+        for c_i, w_score in enumerate(col_weights):
+            tbl.columns[c_i].width = Inches(max(0.85, tbl_w * (w_score / total_w)))
         for r_i, row in enumerate(table_data):
             for c_i, val in enumerate(row):
                 cell = tbl.cell(r_i, c_i)
