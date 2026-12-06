@@ -68,6 +68,47 @@ Only two downloads matter: `gemma4:12b` weights (once) and PyPI deps (once).
 Copy `~/.ollama/models` between Macs to skip the big download; the backend
 runs fully offline afterwards (`HF_HUB_OFFLINE=1` etc.).
 
+## Uninstallation
+
+`./scripts/uninstall.sh` provides three separated operations. Every destructive
+step lists the exact paths (with sizes) and requires typing `yes`. Run it with
+no arguments for an interactive menu.
+
+| Command | Removes | Preserves |
+|---|---|---|
+| `./scripts/uninstall.sh --companion` | Quick Access `.app`, LaunchAgent, `~/.config/vbi-quick-access`, `.build/` | Backend, models, all data |
+| `./scripts/uninstall.sh --app` | Everything above **plus** `.venv`, `.venv_ppt_mcp` | `database/`, `models/`, `outputs/`, `uploads/`, `~/Documents/VBI`, all Ollama weights, Apple Notes |
+| `./scripts/uninstall.sh --purge` | Everything in `--app`, then asks **per item**: RAG database, embeddings, outputs, uploads, logs, `~/Documents/VBI`, and Ollama models via `ollama rm` | Ollama runtime itself, Apple Notes, unrelated Ollama models, source code |
+
+Guarantees:
+
+- **Apple Notes are never touched** — notes are managed in the Notes app.
+- **`~/.ollama` is never `rm -rf`'d** — only `ollama rm <model>` for the two
+  VBI models, and only after explicit confirmation.
+- **No broad deletes** — every path is shown before removal and must live
+  under an allowed root; the script refuses unexpected paths.
+- **User data is preserved by default** — models, RAG DB and outputs survive
+  `--app`; `--purge` asks about each one individually.
+- The **source checkout is never deleted** — remove it yourself if unwanted:
+  `rm -rf /path/to/V-Business-Intelligence`
+
+### Before you uninstall — back up your data
+
+```bash
+# RAG database + conversation history (~19 MB)
+cp -R database ~/vbi-backup-database
+
+# Generated outputs + uploads
+cp -R outputs ~/vbi-backup-outputs
+cp -R uploads ~/vbi-backup-uploads
+
+# Quick Access markdown/HTML copies (notes themselves live in Apple Notes)
+cp -R ~/Documents/VBI ~/vbi-backup-quickaccess
+```
+
+Model weights (`~/.ollama`, ~8 GB) can be preserved simply by answering `no`
+to the weights prompt — or moved between Macs by copying `~/.ollama/models`.
+
 ## Component-only installs
 
 The companion also has its own installer for standalone use:

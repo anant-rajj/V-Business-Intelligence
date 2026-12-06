@@ -103,6 +103,21 @@ All components share **port 8001** (`/api/ping` health) and Ollama **:11434** �
 verified consistent across backend, `gui.py`, `vbi.py`, and the companion's
 `vbi.backendURL` default.
 
+## Uninstalling
+
+```bash
+./scripts/uninstall.sh            # interactive menu
+./scripts/uninstall.sh --companion   # Quick Access only
+./scripts/uninstall.sh --app         # app + backend; keeps all data/weights
+./scripts/uninstall.sh --purge       # full cleanup, per-item confirmation
+```
+
+Every step shows exact paths and requires typing `yes`. Model weights, the
+RAG database, outputs and Apple Notes are preserved unless you explicitly
+confirm each deletion — `--purge` never touches `~/.ollama` broadly or Notes.
+See [INSTALLATION.md](INSTALLATION.md#uninstallation) for the full table and
+backup commands.
+
 Details: [INSTALLATION.md](INSTALLATION.md) ·
 [macOS companion installer](macos/VBIQuickAccess/docs/INSTALLATION.md) ·
 [Model setup](docs/MODEL_SETUP.md)
