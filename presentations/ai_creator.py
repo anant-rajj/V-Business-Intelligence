@@ -291,7 +291,7 @@ def generate_slides_content(
             "bullets (list of 3-5 substantive strings formatted as 'Bold Lead-In: concrete mechanism, trade-off, or operational step', 14-24 words each — NEVER generic fluff like 'Empowering innovation'), "
             "kpis (list of 2-3 dicts {label, value} ONLY when real numbers exist in the request/vault — otherwise []), "
             "diagram_steps (list of 3-4 dicts {step, detail} when visual_type is diagram_flow, pyramid_funnel, or timeline_roadmap), "
-            "chart (null OR {chart_type: 'column'|'bar'|'line'|'line_markers'|'area'|'area_stacked'|'pie'|'doughnut'|'scatter'|'radar'|'column_stacked'|'bar_stacked', title, categories: [...], series: [{name, values: [numbers]}]}), "
+            "chart (null OR {chart_type: 'column'|'bar'|'line'|'line_markers'|'area'|'area_stacked'|'pie'|'doughnut'|'scatter'|'radar'|'column_stacked'|'bar_stacked'|'funnel'|'waterfall', title, categories: [...], series: [{name, values: [numbers]}]}), "
             "table (null OR {headers: [...], rows: [[...], [...]]}), "
             "visual_instructions (short design note), and notes (3-4 sentence speaker notes explaining the slide narrative and any assumptions). "
             "ZERO-HALLUCINATION & ANTI-SLOP RULES: NEVER invent fake KPI percentages (like '40%' or '60%'); if a metric is not in the user request or Knowledge Vault, omit it or mark '[Est. Benchmark]'. "

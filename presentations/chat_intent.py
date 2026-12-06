@@ -227,6 +227,35 @@ def build_deck_summary(result: Dict[str, Any], opened: bool) -> str:
         lines.append("**Assumptions & limitations:**")
         for lim in limitations[:4]:
             lines.append(f"- {lim}")
+    slides = result.get("slides") or []
+    if slides:
+        lines.append("")
+        lines.append("**Slide-by-Slide Content:**")
+        for idx, s in enumerate(slides, start=1):
+            if not isinstance(s, dict):
+                continue
+            stitle = str(s.get("title") or f"Slide {idx}").strip()
+            lines.append("")
+            lines.append(f"**Slide {idx}: {stitle}**")
+            sub = str(s.get("subtitle") or "").strip()
+            if sub:
+                lines.append(f"*{sub}*")
+            for b in (s.get("bullets") or [])[:5]:
+                b_txt = str(b).strip()
+                if b_txt:
+                    lines.append(f"- {b_txt}")
+            for ds in (s.get("diagram_steps") or [])[:5]:
+                if isinstance(ds, dict):
+                    st = str(ds.get("step") or "").strip()
+                    dt = str(ds.get("detail") or "").strip()
+                    if st or dt:
+                        lines.append(f"- **{st}:** {dt}" if st and dt else f"- {st or dt}")
+            ch = s.get("chart")
+            if isinstance(ch, dict) and ch.get("title"):
+                lines.append(f"- *Chart ({ch.get('chart_type', 'column')}):* {ch.get('title')}")
+            tbl = s.get("table")
+            if isinstance(tbl, dict) and tbl.get("headers"):
+                lines.append(f"- *Table:* {' | '.join(str(h) for h in tbl['headers'][:6])}")
     lines.append("")
     lines.append("Tell me which slide to change and I'll revise it.")
     return "\n".join(lines)

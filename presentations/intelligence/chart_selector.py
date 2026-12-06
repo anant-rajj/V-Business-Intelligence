@@ -15,9 +15,10 @@ _TIME_LABEL_RE = re.compile(r"(?i)\b(19|20)\d{2}\b|q[1-4]\b|fy\s?\d{2,4}|h[12]\b
 
 # slide_engine chart keys we are allowed to emit
 _ALLOWED = {
-    "column", "column_clustered", "column_stacked", "bar", "bar_clustered",
+    "column", "column_clustered", "column_stacked", "bar", "bar_clustered", "bar_stacked",
     "line", "line_markers", "area", "area_stacked", "pie", "pie_clean",
     "doughnut", "doughnut_kpi", "scatter", "scatter_lines", "radar",
+    "funnel", "waterfall",
 }
 
 # visual_type → preferred chart family when the LLM left chart_type generic
@@ -27,7 +28,7 @@ _VTYPE_PREF = {
     "big_number": None,
     "comparison_table": None,   # table instead
     "diagram_flow": None,
-    "pyramid_funnel": None,
+    "pyramid_funnel": "funnel",
     "two_column_cards": None,
     "timeline_roadmap": "line",
     "section_divider": None,
