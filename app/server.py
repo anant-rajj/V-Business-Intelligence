@@ -2,7 +2,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 import json as _json
 import os
+import queue
+import re
 import shutil
+import subprocess
+import sys
+import threading
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -35,6 +40,14 @@ from nec.workflow import (
     list_workflows,
     run_stage,
     update_and_approve_stage,
+)
+from presentations.chat_intent import (
+    build_deck_summary,
+    clarification_question,
+    deck_payload,
+    detect_slide_count,
+    extract_topic,
+    is_presentation_request,
 )
 from presentations.generator import create_docx, create_pptx, export_to_pdf
 from research.engine import run_deep_research
@@ -819,10 +832,117 @@ async def upload_attachment(file: UploadFile = File(...)) -> Dict[str, Any]:
     return {"filename": dest.name, "kind": kind, "size": dest.stat().st_size}
 
 
+# --- Presentation-request routing (chat → Presentation Intelligence Engine) ---
+_DECK_PENDING_MARK = "presentation be about"
+
+
+def _pending_deck_count(history: List[Dict[str, str]]) -> Optional[int]:
+    """If the last assistant reply asked for a deck topic, return its slide count."""
+    for h in reversed(history):
+        if h.get("role") != "assistant":
+            continue
+        content = str(h.get("content") or "")
+        if _DECK_PENDING_MARK in content:
+            m = re.search(r"(\d{1,2})\s*-slide", content)
+            return int(m.group(1)) if m else 7
+        return None  # most recent assistant message wasn't our question
+    return None
+
+
+def _open_generated_file(path: Optional[str]) -> bool:
+    if not path:
+        return False
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["open", str(path)], check=False, timeout=15,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        if sys.platform == "win32":
+            os.startfile(str(path))  # type: ignore[attr-defined]
+            return True
+        subprocess.run(["xdg-open", str(path)], check=False, timeout=15,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception:
+        return False
+
+
+def _save_chat_turn(conv_id: str, user_msg: str, reply: str, model: str) -> None:
+    db.save_message(conv_id, user_msg[:60], model, "user", user_msg)
+    db.save_message(conv_id, user_msg[:60], model, "assistant", reply)
+
+
+def _maybe_handle_deck_request(
+    req: ChatRequest, conv_id: str, progress_cb=None
+) -> Optional[Dict[str, Any]]:
+    """Route deck-creation chat messages to the intelligence engine.
+
+    Returns a chat-shaped response dict when the message is a presentation
+    request (or a bare-topic answer to our clarifying question), else None.
+    """
+    msg = (req.message or "").strip()
+    if not msg:
+        return None
+    deck_intent = is_presentation_request(msg)
+    pending_n = None if deck_intent else _pending_deck_count(_budgeted_history(conv_id))
+    if not deck_intent and pending_n is None:
+        return None
+
+    if deck_intent:
+        topic = extract_topic(msg)
+        slide_count = detect_slide_count(msg)
+        if topic is None:
+            # Subject missing — ask exactly one question, never invent a topic.
+            reply = clarification_question(slide_count)
+            _save_chat_turn(conv_id, msg, reply, "presentation-router")
+            return {
+                "conversation_id": conv_id,
+                "backend": "local",
+                "model": "presentation-router",
+                "reply": reply,
+                "citations": [],
+                "tokens_per_sec": 0.0,
+                "presentation": None,
+            }
+        prompt = msg
+    else:
+        # Bare-topic follow-up answering our clarifying question.
+        prompt = f"Create a {pending_n}-slide presentation about: {msg}"
+        slide_count = pending_n
+
+    from presentations.intelligence.orchestrator import run_intelligence_engine
+    try:
+        result = run_intelligence_engine(prompt, slide_count=slide_count, progress_cb=progress_cb)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Presentation engine failed: {exc}")
+
+    if result.get("needs_clarification"):
+        reply = str(result.get("question") or clarification_question(slide_count))
+        payload = None
+    else:
+        opened = _open_generated_file(result.get("filepath"))
+        reply = build_deck_summary(result, opened)
+        payload = deck_payload(result, opened)
+
+    _save_chat_turn(conv_id, msg, reply, "presentation-engine")
+    return {
+        "conversation_id": conv_id,
+        "backend": "local",
+        "model": "presentation-engine",
+        "reply": reply,
+        "citations": [],
+        "tokens_per_sec": 0.0,
+        "presentation": payload,
+    }
+
+
 # --- Ask V (Chat + Local RAG) ---
 @app.post("/api/ask")
 def ask_v(req: ChatRequest) -> Dict[str, Any]:
     conv_id = req.conversation_id or str(uuid.uuid4())
+    deck_resp = _maybe_handle_deck_request(req, conv_id)
+    if deck_resp is not None:
+        return deck_resp
     model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
     if req.mode == "agent":
         return _run_agent_loop(req, model, conv_id)
@@ -912,6 +1032,49 @@ def ask_v(req: ChatRequest) -> Dict[str, Any]:
 def ask_v_stream(req: ChatRequest) -> StreamingResponse:
     """Server-Sent Events streaming endpoint for live Ollama tokens/sec telemetry."""
     model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
+
+    # Deck-creation requests run the intelligence engine (minutes, not tokens).
+    # Execute in a worker so SSE stays alive with status events, then emit the
+    # finished summary as a single token payload.
+    _sconv = req.conversation_id or str(uuid.uuid4())
+    _smsg = (req.message or "").strip()
+    _deck_intent = is_presentation_request(_smsg)
+    _pending_n = None if _deck_intent else _pending_deck_count(_budgeted_history(_sconv))
+    if _deck_intent or _pending_n is not None:
+        _q: "queue.Queue[tuple]" = queue.Queue()
+        _box: Dict[str, Any] = {}
+
+        def _worker() -> None:
+            try:
+                _box["resp"] = _maybe_handle_deck_request(req, _sconv, progress_cb=lambda m, p: _q.put((m, p)))
+            except Exception as exc:  # noqa: BLE001
+                _box["err"] = exc
+
+        def _deck_gen():
+            yield f"data: {_json.dumps({'type': 'citations', 'citations': []})}\n\n"
+            yield f"data: {_json.dumps({'type': 'status', 'message': 'Starting presentation engine...'})}\n\n"
+            threading.Thread(target=_worker, daemon=True).start()
+            while True:
+                try:
+                    msg_txt, pct = _q.get(timeout=1.0)
+                except queue.Empty:
+                    yield f"data: {_json.dumps({'type': 'status', 'message': 'Working (local model inference)...'})}\n\n"
+                    if "resp" in _box or "err" in _box:
+                        break
+                    continue
+                yield f"data: {_json.dumps({'type': 'status', 'message': msg_txt, 'percent': pct})}\n\n"
+                if "resp" in _box or "err" in _box:
+                    break
+            if "err" in _box:
+                yield f"data: {_json.dumps({'type': 'error', 'detail': str(_box['err'])})}\n\n"
+                return
+            out = _box.get("resp") or {}
+            reply = out.get("reply") or "I couldn't complete that request — please try again."
+            yield f"data: {_json.dumps({'type': 'token', 'delta': reply, 'tokens_so_far': 1, 'tokens_per_sec': 0.0, 'model': out.get('model', model)})}\n\n"
+            yield f"data: {_json.dumps({'type': 'done', 'model': out.get('model', model), 'eval_count': 0, 'tokens_per_sec': 0.0, 'total_duration_sec': 0.0, 'ram_used_gb': 0.0})}\n\n"
+
+        return StreamingResponse(_deck_gen(), media_type="text/event-stream")
+
     if req.attachments:
         conv_id = req.conversation_id or str(uuid.uuid4())
 
@@ -1118,6 +1281,9 @@ def quick_access_run(req: QuickAccessRequest) -> Dict[str, Any]:
     if not prompt:
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
     mode = req.mode if req.mode in {"chat", "coach", "council", "agent"} else "chat"
+    # A deck request is a deliverable, not a debate — route it to the engine.
+    if mode == "council" and is_presentation_request(prompt):
+        mode = "chat"
     started = datetime.now().astimezone()
     try:
         if mode == "council":
