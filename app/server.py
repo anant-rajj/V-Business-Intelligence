@@ -486,7 +486,7 @@ def offline_doctor() -> Dict[str, Any]:
         "all_ok": all(checks.values()) and can_run,
         "resource_status": run_msg,
         "hardware_profile": "16GB Safe Mode" if sys_stats["ram_total_gb"] <= 16.5 else "24GB+ Pro Mode",
-        "recommended_model": "vbi-coach-gemma:latest" if (sys_stats["ram_total_gb"] <= 16.5 or sys_stats["swap_used_gb"] >= settings.MAX_SWAP_GB) else settings.DEFAULT_MODEL,
+        "recommended_model": settings.DEFAULT_MODEL,
         "limits": {
             "ram_cap_gb": settings.TOTAL_RAM_GB,
             "ssd_cap_gb": settings.TOTAL_SSD_GB,
@@ -579,21 +579,19 @@ REPLY_CRAFT = (
     "\nREPLY CRAFT (frontier-standard, mandatory for substantive answers):\n"
     "A. STRUCTURE: Lead with a 1-3 sentence verdict/thesis, then Context & Diagnosis, "
     "Strategic Analysis (options + economics + trade-offs), Recommendation, Execution "
-    "(prioritized actions/owners/milestones), Risks & Validation. Scale depth to the question — "
-    "simple=short, NEC case=full structure.\n"
+    "(prioritized actions/owners/milestones), Risks & Validation. Use clean natural headings "
+    "(never echo internal labels like 'A. STRUCTURE:' or 'B. MARKDOWN TABLE:').\n"
     "B. FORMAT: prose for causality, bullets for distinct risks/actions, tables for 3+ option "
-    "comparisons, numbered lists for sequences, equations with every variable defined.\n"
-    "C. EPISTEMIC TAGS: label non-obvious figures inline — [FACT] verified/retrieved, "
+    "comparisons, numbered lists for sequences, plain-text equations (NEVER use LaTeX $$/\\frac/\\text — write 1,180 / 1.18 = ₹1,000 so Apple Notes renders cleanly).\n"
+    "C. MATH & REALISM: For unit-economics or financial questions, verify every intermediate step (Net Rev ex-GST, COGS, Shipping, RTO, CM1, CM2, CM3) BEFORE stating numbers in your Verdict — every Verdict number must match the table, and 6-month targets must be realistic (e.g. NRR 92% -> 102-105%, not >130%). Never copy dollar/rupee numbers from retrieved examples into a different sector; always match the user's exact sector and verify Ratio = Numerator / Denominator.\n"
+    "D. SLIDE TITLES: Whenever outlining slides, write conclusion-driven Action Titles stating the insight + number (e.g. '24% annual logo churn drains ₹1.15 Cr ARR'), never generic topic labels.\n"
+    "E. EPISTEMIC TAGS: label non-obvious figures inline — [FACT] verified/retrieved, "
     "[BENCHMARK] industry standard from vault, [ASSUMPTION] modeled estimate (state sensitivity), "
     "[HYPOTHETICAL] illustrative only. If vault has no data, say so — never fabricate citations.\n"
-    "D. DATA DISCIPLINE: INR with L/Cr for Indian cases; pair absolutes with ratios; round "
+    "F. DATA DISCIPLINE: INR with L/Cr for Indian cases; pair absolutes with ratios; round "
     "operational metrics to 1 decimal; separate revenue/gross profit/EBITDA/net profit/cash; "
     "LTV must be contribution-based, not revenue-based; cite sources as [filename, p.X].\n"
-    "E. STRATEGY SEQUENCE: isolate the single binding constraint -> compute deterministic math "
-    "first (CM, LTV:CAC, payback, burn multiple — never estimate arithmetic in prose) -> compare "
-    "against Indian benchmarks -> stress-test the top 2 assumptions (+/-30%) -> commit to ONE "
-    "primary move with a 30-day validation metric and hard kill-criterion.\n"
-    "F. TONE: conclusion first, precise terminology, no motivational filler, name trade-offs, "
+    "G. TONE: conclusion first, precise terminology, no motivational filler, name trade-offs, "
     "every claim must be defensible in front of a skeptical NEC judge."
 )
 
@@ -677,7 +675,7 @@ def _run_agent_loop(req: ChatRequest, model: str, conv_id: str) -> Dict[str, Any
             fallback_to_ollama=(req.backend != "airllm"),
             num_ctx=settings.DEFAULT_NUM_CTX,
             images=att_images or None,
-            max_tokens=1200,
+            max_tokens=2400,
         )
         used_model = res.get("model", model)
         raw = res.get("message") or res.get("response", "")
@@ -748,14 +746,40 @@ def _truncate_tokens(text: str, max_tokens: int) -> str:
     return _TOK_ENC.decode(toks[:max_tokens])
 
 
-# Prompt budgets (tokens) — prompt + generation must stay under num_ctx=4096.
-RAG_TOKEN_BUDGET = 800
+# Prompt budgets (tokens) — prompt + generation must stay under num_ctx=8192.
+RAG_TOKEN_BUDGET = 1200
 HISTORY_TOKEN_BUDGET = 900
+
+_SKILL_TRIGGERS = {
+    "nec-iitb-prep": ("nec", "iit", "e-cell", "ecell", "e-summit", "eureka", "advanced track", "basic track"),
+    "financial-projections": ("finance", "financial", "unit economics", "cm1", "cm2", "cm3", "ltv", "cac", "burn", "runway", "ebitda", "ccc", "projection"),
+    "pitch-deck-editorial": ("ppt", "pptx", "powerpoint", "slide", "deck", "pitch"),
+    "startup-validation": ("startup", "validate", "validation", "mvp", "gtm", "customer discovery", "pivot", "kirana", "d2c", "saas"),
+}
+
+
+def _load_matching_skills(query: str) -> str:
+    q = (query or "").lower()
+    skills_dir = settings.BASE_DIR / "skills"
+    snippets: List[str] = []
+    for slug, keys in _SKILL_TRIGGERS.items():
+        if any(k in q for k in keys):
+            sp = skills_dir / slug / "SKILL.md"
+            if sp.exists():
+                try:
+                    txt = sp.read_text(encoding="utf-8", errors="ignore").strip()[:600]
+                    snippets.append(f"[Skill: {slug}]\n{txt}")
+                except Exception:
+                    pass
+    return "\n\n".join(snippets[:1])
 
 
 def _build_vbi_context(query: str, use_rag: bool) -> tuple[str, str, List[Dict[str, Any]]]:
-    """Build procedural decision-tree hints + Knowledge Vault citations cleanly."""
-    proc_block = format_procedure_context(route_query_procedures(query, max_matches=2))[:1100]
+    """Build procedural decision-tree hints, matching skills, and Knowledge Vault PDF/MD citations."""
+    proc_block = format_procedure_context(route_query_procedures(query, max_matches=1))[:800]
+    skill_block = _load_matching_skills(query)
+    if skill_block:
+        proc_block = (proc_block + "\n\n" + skill_block).strip()
     citations: List[Dict[str, Any]] = []
     context_block = ""
     if use_rag:
@@ -1004,7 +1028,7 @@ def _run_deck_create(req, conv_id, msg, pending_n, progress_cb):
     from presentations.intelligence.orchestrator import run_intelligence_engine
     try:
         result = run_intelligence_engine(
-            prompt, slide_count=slide_count, render_engine="powerpoint_mcp",
+            prompt, slide_count=slide_count, render_engine="python_pptx",
             progress_cb=progress_cb,
         )
     except ValueError as exc:
@@ -1020,9 +1044,7 @@ def _run_deck_create(req, conv_id, msg, pending_n, progress_cb):
         reason = result.get("error") or "; ".join(ex.get("errors") or []) or "unknown execution failure"
         return build_deck_failure(reason), deck_payload(result, False)
 
-    opened = bool(ex.get("opened_in_powerpoint"))
-    if not opened:
-        opened = _open_generated_file(result.get("filepath"))
+    opened = False
     reply = build_deck_summary(result, opened)
     return reply, deck_payload(result, opened)
 
@@ -1045,13 +1067,13 @@ def _run_deck_edit(req, conv_id, msg, progress_cb):
     from presentations.intelligence.orchestrator import run_intelligence_engine
     try:
         result = run_intelligence_engine(
-            msg, template_path=str(p), render_engine="powerpoint_mcp",
+            msg, template_path=str(p), render_engine="python_pptx",
             progress_cb=progress_cb,
         )
     except Exception as exc:
         return build_deck_failure(str(exc)), None
 
-    opened = _open_generated_file(result.get("filepath") or (result.get("engine_result") or {}).get("filepath"))
+    opened = False
     return build_edit_summary(result), deck_payload(result, opened)
 
 
@@ -1127,7 +1149,7 @@ def ask_v(req: ChatRequest) -> Dict[str, Any]:
             fallback_to_ollama=(req.backend != "airllm"),
             num_ctx=settings.DEFAULT_NUM_CTX,
             images=att_images or None,
-            max_tokens=1400,
+            max_tokens=1100 if req.mode == "chat" else 1300,
         )
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc))
@@ -1251,7 +1273,7 @@ def ask_v_stream(req: ChatRequest) -> StreamingResponse:
     def _event_gen():
         yield f"data: {_json.dumps({'type': 'citations', 'citations': citations})}\n\n"
         try:
-            for chunk in ollama_client.generate_stream(prompt=prompt, model=model, system=system, max_tokens=1400):
+            for chunk in ollama_client.generate_stream(prompt=prompt, model=model, system=system, max_tokens=1100 if req.mode == "chat" else 1300):
                 yield f"data: {_json.dumps(chunk)}\n\n"
         except Exception as exc:
             yield f"data: {_json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"

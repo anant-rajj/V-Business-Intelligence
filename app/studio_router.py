@@ -291,7 +291,7 @@ def api_universe_visual_inspect(req: UniverseDeckRequest) -> Dict[str, Any]:
 # --- Pitch Desk Microsoft PowerPoint MCP ---
 class PitchGenerateModeRequest(BaseModel):
     deck_spec: Dict[str, Any]
-    mode: str = "powerpoint_mcp"  # "powerpoint_mcp" | "python_pptx"
+    mode: str = "python_pptx"  # "python_pptx" | "powerpoint_mcp"
     filename: Optional[str] = None
 
 
@@ -313,14 +313,14 @@ def api_pitch_generate_with_mode(req: PitchGenerateModeRequest) -> Dict[str, Any
 # --- Offline AI Presentation Creator (Replaces Old Pitch Desk) ---
 class AICreatePresentationRequest(BaseModel):
     prompt: str
-    render_engine: str = "powerpoint_mcp"
+    render_engine: str = "python_pptx"
     use_vault: bool = True
     template_id: Optional[str] = None
 
 
 class AIRetryPresentationRequest(BaseModel):
     spec_path: str
-    render_engine: str = "powerpoint_mcp"
+    render_engine: str = "python_pptx"
 
 
 class OpenPowerPointRequest(BaseModel):
@@ -640,7 +640,7 @@ class IntelligenceDeckRequest(BaseModel):
     prompt: str
     template_path: Optional[str] = None       # existing .pptx for Mode B editing
     editing_scope: Optional[str] = None       # e.g. "slides 3-8"
-    render_engine: str = "powerpoint_mcp"     # powerpoint_mcp | python_pptx (explicit opt-in)
+    render_engine: str = "python_pptx"     # powerpoint_mcp | python_pptx (explicit opt-in)
     slide_count: Optional[int] = None
 
 

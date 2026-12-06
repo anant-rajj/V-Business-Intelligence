@@ -38,7 +38,7 @@ class PresentationRequest(BaseModel):
     exact_slide_briefs: List[SlideBrief] = Field(default_factory=list)
     template_path: Optional[str] = None          # existing .pptx to edit
     editing_scope: Optional[str] = None           # e.g. "slides 3-8"
-    render_engine: str = "powerpoint_mcp"         # powerpoint_mcp | python_pptx (explicit opt-in only)
+    render_engine: str = "python_pptx"            # python_pptx (offline reliable) | powerpoint_mcp (optional)
     research_required: bool = True
     output_format: str = "pptx"
 

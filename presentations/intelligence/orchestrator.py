@@ -59,7 +59,7 @@ def run_intelligence_engine(
     *,
     template_path: Optional[str] = None,
     editing_scope: Optional[str] = None,
-    render_engine: str = "powerpoint_mcp",
+    render_engine: str = "python_pptx",
     slide_count: Optional[int] = None,
     progress_cb: ProgressCB = None,
 ) -> Dict[str, Any]:
@@ -180,7 +180,7 @@ def run_intelligence_engine(
     ledger_summary = ledger.summary()
 
     # ------------------------------------------------ render
-    _emit(progress_cb, "Building .pptx via PowerPoint engine...", 88)
+    _emit(progress_cb, "Building .pptx presentation...", 88)
     slug = _slugify(brief["title"])
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir = (settings.OUTPUTS_DIR / "presentations" / f"{slug}_{stamp}_{uuid.uuid4().hex[:5]}").resolve()

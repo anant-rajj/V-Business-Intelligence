@@ -24,7 +24,7 @@ class OllamaClient:
 
     def is_healthy(self) -> bool:
         try:
-            with httpx.Client(timeout=3.0) as client:
+            with httpx.Client(timeout=3.0, trust_env=False) as client:
                 resp = client.get(f"{self.base_url}/api/tags")
                 return resp.status_code == 200
         except Exception:
@@ -32,7 +32,7 @@ class OllamaClient:
 
     def list_models(self) -> List[Dict[str, Any]]:
         try:
-            with httpx.Client(timeout=5.0) as client:
+            with httpx.Client(timeout=5.0, trust_env=False) as client:
                 resp = client.get(f"{self.base_url}/api/tags")
                 resp.raise_for_status()
                 return resp.json().get("models", [])
@@ -41,7 +41,7 @@ class OllamaClient:
 
     def get_running_models(self) -> List[Dict[str, Any]]:
         try:
-            with httpx.Client(timeout=5.0) as client:
+            with httpx.Client(timeout=5.0, trust_env=False) as client:
                 resp = client.get(f"{self.base_url}/api/ps")
                 resp.raise_for_status()
                 return resp.json().get("models", [])
@@ -51,7 +51,7 @@ class OllamaClient:
     def unload_model(self, model: str) -> bool:
         """Unload a model from Ollama unified memory immediately."""
         try:
-            with httpx.Client(timeout=15.0) as client:
+            with httpx.Client(timeout=15.0, trust_env=False) as client:
                 resp = client.post(
                     f"{self.base_url}/api/generate",
                     json={"model": model, "prompt": "", "keep_alive": 0},
@@ -88,7 +88,7 @@ class OllamaClient:
                 f"Low SSD space: {stats['disk_free_gb']} GB free (min {settings.MIN_FREE_DISK_GB} GB required)."
             )
         try:
-            with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS) as client:
+            with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS, trust_env=False) as client:
                 resp = client.post(
                     f"{self.base_url}/api/pull",
                     json={"name": model, "stream": False},
@@ -150,7 +150,7 @@ class OllamaClient:
                 payload["format"] = "json"
 
             try:
-                with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS) as client:
+                with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS, trust_env=False) as client:
                     resp = client.post(f"{self.base_url}/api/generate", json=payload)
                     if resp.status_code == 500 and json_mode:
                         payload.pop("format", None)
@@ -214,7 +214,7 @@ class OllamaClient:
             t0 = time.perf_counter()
             tokens_so_far = 0
             try:
-                with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS) as client:
+                with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS, trust_env=False) as client:
                     with client.stream("POST", f"{self.base_url}/api/generate", json=payload) as resp:
                         resp.raise_for_status()
                         for line in resp.iter_lines():
@@ -288,7 +288,7 @@ class OllamaClient:
                 },
             }
             try:
-                with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS) as client:
+                with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS, trust_env=False) as client:
                     resp = client.post(f"{self.base_url}/api/chat", json=payload)
                     resp.raise_for_status()
                     data = resp.json()

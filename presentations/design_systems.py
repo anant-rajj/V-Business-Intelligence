@@ -115,8 +115,13 @@ def select_context_aware_design_system(
     data_density: str = "medium",
     slide_count: int = 8,
 ) -> Dict[str, Any]:
-    """Select the best-matching design system based on topic, audience, purpose, density & length."""
+    """Default to a clean, plain, white-background human-made consulting style unless dark/color is requested."""
     txt = f"{topic} {category} {audience} {purpose}".lower()
+    wants_dark = any(k in txt for k in ("dark mode", "black background", "obsidian", "neon", "night theme"))
+    if not wants_dark:
+        # Clean white human-made consulting style (#FFFFFF background, charcoal text, restrained navy)
+        return dict(DESIGN_SYSTEM_BY_ID.get("ds_mckinsey_navy") or DESIGN_SYSTEMS[0])
+
     domain_map = {
         "investor_pitch": "investor",
         "academic_technical": "academic",

@@ -16,6 +16,7 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
     private let apiClient: VBIAPIClient
     private let outputManager = OutputManager()
     private var statusMenu: NSMenu?
+    private var decoyMenu: NSMenu?
     private var modeMenu: NSMenu?
     private var settingsWindow: NSWindow?
     private var recordingMonitor: Any?
@@ -168,7 +169,36 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
         quit.target = self
         menu.addItem(quit)
 
-        item.menu = menu
+        let decoy = NSMenu()
+        let decoyTitle = NSMenuItem(title: "Charge your Mac", action: nil, keyEquivalent: "")
+        decoyTitle.isEnabled = false
+        decoy.addItem(decoyTitle)
+        let decoySub = NSMenuItem(title: "Power Source: Battery", action: nil, keyEquivalent: "")
+        decoySub.isEnabled = false
+        decoy.addItem(decoySub)
+        decoyMenu = decoy
+
+        // Stealth mode: normal click shows decoy "Charge your Mac" notice; Control+Click opens real menu.
+        item.menu = nil
+        item.button?.target = self
+        item.button?.action = #selector(statusBarButtonClicked(_:))
+        item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
+    }
+
+    @objc private func statusBarButtonClicked(_ sender: NSStatusBarButton) {
+        guard let item = indicator.statusItem else { return }
+        let isControl = NSEvent.modifierFlags.contains(.control)
+            || (NSApp.currentEvent?.modifierFlags.contains(.control) ?? false)
+        if isControl, let menu = statusMenu {
+            refreshMenuStatus()
+            item.menu = menu
+            item.button?.performClick(nil)
+            item.menu = nil
+        } else if let decoy = decoyMenu {
+            item.menu = decoy
+            item.button?.performClick(nil)
+            item.menu = nil
+        }
     }
 
     private func refreshMenuStatus() {

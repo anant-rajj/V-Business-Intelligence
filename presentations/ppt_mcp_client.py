@@ -438,23 +438,52 @@ def _adapt_spec_for_python_pptx(deck_spec: Dict[str, Any]) -> Dict[str, Any]:
 
 def generate_pitch_desk(
     deck_spec: Dict[str, Any],
-    mode: str = "powerpoint_mcp",
+    mode: str = "python_pptx",
     filename: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Explicit router: never silently falls back to python-pptx when powerpoint_mcp is requested."""
+    """Route deck rendering to python_pptx (reliable offline) or powerpoint_mcp."""
     if mode == "powerpoint_mcp":
         return generate_via_powerpoint_mcp(deck_spec, filename=filename)
     if mode == "python_pptx":
-        res = render_themed_pptx(_adapt_spec_for_python_pptx(deck_spec), filename=filename)
+        target = _resolve_output_pptx(filename)
+        res = render_themed_pptx(_adapt_spec_for_python_pptx(deck_spec), filename=str(target))
         pptx_p = Path(res["filepath"]).resolve()
         if not pptx_p.exists() or pptx_p.stat().st_size == 0:
             raise RuntimeError(f"python-pptx failed to produce output file: {pptx_p}")
         pdf = export_to_pdf(pptx_p)
         pdf_p = Path(pdf["filepath"]).resolve()
+        pdf_ready = pdf_p.exists() and pdf_p.stat().st_size > 0
+        db.register_generated_file(
+            file_id=str(uuid.uuid4()),
+            title=deck_spec.get("title", pptx_p.stem),
+            file_type="pptx",
+            module="python_pptx",
+            filepath=str(pptx_p),
+            size_bytes=pptx_p.stat().st_size,
+            validated=True,
+        )
+        if pdf_ready:
+            db.register_generated_file(
+                file_id=str(uuid.uuid4()),
+                title=pdf_p.stem,
+                file_type="pdf",
+                module="python_pptx",
+                filepath=str(pdf_p),
+                size_bytes=pdf_p.stat().st_size,
+                validated=True,
+            )
+        # Save cleanly without auto-launching PowerPoint.app.
+        opened = False
+        open_method = "saved_only"
         res["engine"] = "python_pptx"
         res["filepath"] = str(pptx_p)
         res["download_url"] = _make_download_url(pptx_p)
-        res["pdf_filepath"] = str(pdf_p) if pdf_p.exists() and pdf_p.stat().st_size > 0 else None
+        res["size_bytes"] = pptx_p.stat().st_size
+        res["pdf_filepath"] = str(pdf_p) if pdf_ready else None
         res["pdf_download_url"] = _make_download_url(pdf_p) if res["pdf_filepath"] else None
+        res["slide_count"] = len(deck_spec.get("slides", []))
+        res["save_confirmed"] = True
+        res["opened_in_powerpoint"] = opened
+        res["open_method"] = open_method
         return res
-    raise ValueError(f"Unsupported Pitch Desk mode '{mode}'. Use 'powerpoint_mcp' or 'python_pptx'.")
+    raise ValueError(f"Unsupported Pitch Desk mode '{mode}'. Use 'python_pptx' or 'powerpoint_mcp'.")
