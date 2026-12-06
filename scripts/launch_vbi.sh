@@ -1,30 +1,27 @@
 #!/usr/bin/env bash
+# VBI — launch the whole platform: backend + Ollama + Quick Access companion.
+# Portable: derives repo dir from script location (no hardcoded paths).
 set -euo pipefail
-
-REPO_DIR="~/V-Business-Intelligence"
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 URL="http://127.0.0.1:8001"
+APP="$REPO_DIR/macos/VBIQuickAccess/VBIQuickAccess.app"
 
-# Start the VBI server if it isn't already running
-if ! curl -s -o /dev/null -m 2 "$URL/api/status"; then
-  echo "Starting V Business Intelligence server on $URL ..."
-  cd "$REPO_DIR"
-  VBI_OFFLINE_MODE=true HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
-  ANONYMIZED_TELEMETRY=False CHROMA_TELEMETRY=False \
-  OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_KEEP_ALIVE=5m \
-  nohup .venv/bin/uvicorn app.server:app --host 127.0.0.1 --port 8001 \
-    > "$REPO_DIR/logs/server.log" 2>&1 &
-  for i in $(seq 1 60); do
-    curl -s -o /dev/null -m 2 "$URL/api/status" && break
-    sleep 1
-  done
-fi
+# 1) Backend (daemonized, idempotent)
+"$REPO_DIR/scripts/start_backend.sh"
 
-# Make sure Ollama is running (local LLM backend)
-if ! curl -s -o /dev/null -m 2 http://127.0.0.1:11434/api/tags; then
+# 2) Ollama runtime
+if ! curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
   (ollama serve > /tmp/ollama_serve.log 2>&1 &) || true
 fi
 
-# Open the app
+# 3) Quick Access companion (invisible menu-bar app — no window opens)
+if [ -d "$APP" ]; then
+  open "$APP" && echo "Quick Access companion launched (blue dot in menu bar)"
+else
+  echo "Note: companion not built — cd macos/VBIQuickAccess && ./scripts/setup.sh"
+fi
+
+# 4) Web UI
 if command -v open >/dev/null 2>&1; then
   open "$URL"
 else

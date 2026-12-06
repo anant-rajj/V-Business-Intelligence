@@ -1,7 +1,35 @@
 #!/usr/bin/env bash
+# VBI — start the backend (foreground) and the Quick Access companion.
+#
+#   ./scripts/launch.sh            # companion + backend in foreground
+#   ./scripts/launch.sh --backend-only   # backend only, no companion
+#
+# For the fully daemonized launcher (backend + companion + browser), use
+# ./scripts/launch_vbi.sh instead.
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
+
+BACKEND_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --backend-only|--no-companion) BACKEND_ONLY=1 ;;
+    *) echo "Unknown flag: $arg" >&2; exit 2 ;;
+  esac
+done
+
+# If the backend is already running, don't double-bind the port.
+if curl -fsS --max-time 3 http://127.0.0.1:8001/api/ping >/dev/null 2>&1; then
+  echo "Backend already running on :8001 — launching companion only."
+  if [ "$BACKEND_ONLY" -eq 0 ] && [ -d macos/VBIQuickAccess/VBIQuickAccess.app ]; then
+    open macos/VBIQuickAccess/VBIQuickAccess.app
+  fi
+  exit 0
+fi
+
+# Launch the invisible companion first (it needs no window).
+if [ "$BACKEND_ONLY" -eq 0 ] && [ -d macos/VBIQuickAccess/VBIQuickAccess.app ]; then
+  open macos/VBIQuickAccess/VBIQuickAccess.app && echo "Quick Access companion launched"
+fi
 
 export VBI_OFFLINE_MODE=true
 export VBI_ALLOW_EXTERNAL_NETWORK=false
