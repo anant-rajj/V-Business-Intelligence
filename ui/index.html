@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>V Business Intelligence — Offline AI Workstation</title>
-  <link rel="stylesheet" href="/static/styles.css?v=1.0.1" />
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
+  <link rel="stylesheet" href="/static/styles.css?v=1.3.0" />
   <script>
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.getRegistrations().then((regs) => {
@@ -18,7 +19,7 @@
     <!-- Sidebar Navigation -->
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark">V</div>
+        <div class="brand-mark"><svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100" rx="24" fill="#FBF8F3"/><path d="M30 30 L50 70 L70 30" fill="none" stroke="#1C1917" stroke-width="9" stroke-linejoin="miter"/><path d="M70 30 L80 18" fill="none" stroke="#9A3412" stroke-width="7" stroke-linecap="round"/></svg></div>
         <div>
           <div class="brand-title">V Business Intelligence</div>
           <div class="brand-sub">Offline AI Workstation</div>
@@ -31,6 +32,7 @@
         <button class="nav-item" data-tab="research">Deep Research</button>
         <button class="nav-item" data-tab="startup">Startup Lab</button>
         <button class="nav-item" data-tab="pitch">Pitch Studio</button>
+        <button class="nav-item" data-tab="studio">Studio</button>
         <button class="nav-item" data-tab="finance">Financial Studio</button>
         <button class="nav-item" data-tab="calculator">Formula Calculator</button>
         <button class="nav-item" data-tab="nec">NEC Battle Mode</button>
@@ -43,11 +45,10 @@
       <div class="sidebar-footer">
         <div class="hermes-dock">
           <button class="btn-sm btn-ghost" onclick="switchTab('vault'); setTimeout(() => document.getElementById('vaultSearchQuery')?.focus(), 50)" title="Open Knowledge Vault">Vault: <span id="dockVaultCount">--</span></button>
-          <button class="btn-sm btn-ghost" onclick="openHermesResearch()" title="Open Deep Research">Research</button>
           <button class="btn-sm btn-ghost" onclick="switchTab('hub')" title="PowerPoint MCP & Skills">PPTX MCP</button>
         </div>
         <div class="status-pill" id="offlineBadge">OFFLINE MODE ACTIVE</div>
-        <div class="mini-stat" id="sidebarRam">RAM: -- / 16 GB</div>
+        <div class="mini-stat" id="sidebarRam">RAM: --</div>
         <div class="mini-stat" id="sidebarModel">Model: --</div>
       </div>
     </aside>
@@ -63,10 +64,10 @@
             <option value="airllm">AirLLM (SSD)</option>
           </select>
           <select id="hudModelSelect" class="hud-select" onchange="onHudBackendOrModelChange()" title="Active Local Model"></select>
-          <button class="btn-sm btn-ghost" onclick="unloadModelsQuick()" title="Unload loaded models from RAM">Unload</button>
-          <div class="ram-meter" title="16 GB Unified RAM & Swap Budget">
+          <button class="btn-sm btn-ghost" id="llmToggleBtn" onclick="toggleLlm()" title="Warm up or unload the local LLM">⏻ LLM</button>
+          <div class="ram-meter" title="Unified RAM & Swap Budget">
             <div class="ram-track"><div id="hudRamFill" class="ram-fill ram-ok" style="width:0%"></div></div>
-            <span id="hudRamLabel" class="ram-label">-- / 16 GB</span>
+            <span id="hudRamLabel" class="ram-label"></span>
           </div>
           <span class="chip" id="hudPerfPill">⚡ -- tok/s • -- ms</span>
           <span class="chip" id="topVault">Vault: -- docs</span>
@@ -78,17 +79,17 @@
         <!-- 1. DASHBOARD -->
         <section id="tab-dashboard" class="tab-panel active">
           <div class="grid-4">
-            <div class="card stat-card"><div class="stat-label">AirLLM Layer-Slicer (100% Offline)</div><div class="stat-val" id="dashModel">--</div></div>
-            <div class="card stat-card"><div class="stat-label">16 GB Unified RAM &amp; Swap</div><div class="stat-val" id="dashRam">--</div></div>
-            <div class="card stat-card"><div class="stat-label">512 GB SSD Free Headroom</div><div class="stat-val" id="dashSsd">--</div></div>
+            <div class="card stat-card"><div class="stat-label">Active Local LLM (Ollama 14B)</div><div class="stat-val" id="dashModel">--</div></div>
+            <div class="card stat-card"><div class="stat-label">Unified Memory &amp; Swap</div><div class="stat-val" id="dashRam">--</div></div>
+            <div class="card stat-card"><div class="stat-label">SSD Free Headroom</div><div class="stat-val" id="dashSsd">--</div></div>
             <div class="card stat-card"><div class="stat-label">Knowledge Vault &amp; Deliverables</div><div class="stat-val" id="dashDocs">--</div></div>
           </div>
 
           <div class="card mt-20">
             <div class="row-actions" style="margin-top:0;">
               <div>
-                <h3>Pre-Flight Offline &amp; Hardware Doctor (16 GB RAM / 512 GB SSD)</h3>
-                <p class="muted">Live verification of AirLLM MLX, PowerPoint MCP, Local Embeddings, OCR, Swap, and SSD headroom.</p>
+                <h3>Pre-Flight Offline &amp; Hardware Doctor</h3>
+                <p class="muted">Live verification of local models, embeddings, OCR, PowerPoint bridge, memory and disk headroom.</p>
               </div>
               <span class="chip" id="doctorBadge">Checking...</span>
             </div>
@@ -98,7 +99,7 @@
                 <button class="btn-primary" onclick="loadOfflineDoctor()">Run Offline Doctor</button>
                 <button class="btn-ghost" onclick="runOptimizeNow()">Optimize Memory &amp; Temp Caches</button>
                 <button class="btn-ghost" onclick="testPowerpointMcp()">Test PowerPoint MCP</button>
-                <button class="btn-ghost" onclick="switchTab('settings')">Download AirLLM Model</button>
+                <button class="btn-ghost" onclick="switchTab('settings')">Model Settings</button>
               </div>
               <span id="dashActionStatus" class="muted"></span>
             </div>
@@ -111,7 +112,7 @@
                 <button class="quick-btn" onclick="switchTab('nec')">NEC Battle Mode<br><small>20 cases + 15/30/60m timer</small></button>
                 <button class="quick-btn" onclick="switchTab('research')">Deep Research<br><small>RRF citations &amp; gap analysis</small></button>
                 <button class="quick-btn" onclick="switchTab('finance')">Financial Studio<br><small>P&amp;L, unit economics &amp; XLSX</small></button>
-                <button class="quick-btn" onclick="switchTab('hub')">PowerPoint MCP &amp; Skills<br><small>Offline PPTX + 80 local skills</small></button>
+                <button class="quick-btn" onclick="switchTab('hub')">PowerPoint MCP &amp; Skills<br><small>Offline PPTX + local skills &amp; repos</small></button>
               </div>
             </div>
             <div class="card">
@@ -127,8 +128,10 @@
             <div class="chat-header">
               <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
                 <div class="mode-toggle">
-                  <button id="modeBtnChat" class="btn-sm btn-primary" onclick="switchAskMode('chat')">Standard Chat</button>
-                  <button id="modeBtnCouncil" class="btn-sm btn-ghost" onclick="switchAskMode('council')">Local Council Debate</button>
+                  <button id="modeBtnCoach" class="btn-sm btn-primary" onclick="switchAskMode('coach')">VBI Coach</button>
+                  <button id="modeBtnChat" class="btn-sm btn-ghost" onclick="switchAskMode('chat')">Normal Chat</button>
+                  <button id="modeBtnCouncil" class="btn-sm btn-ghost" onclick="switchAskMode('council')">Council Debate</button>
+                  <button id="modeBtnAgent" class="btn-sm btn-ghost" onclick="switchAskMode('agent')">Agent</button>
                 </div>
                 <label style="margin:0;"><input type="checkbox" id="askUseRag" checked /> Ground in Knowledge Vault (RAG)</label>
                 <label style="margin:0;"><input type="checkbox" id="askStreamToggle" checked /> Stream Tokens</label>
@@ -175,7 +178,10 @@
               <div id="councilCitations" class="muted" style="font-size:12px;"></div>
             </div>
 
+            <div id="askAttachments" class="att-chips hidden"></div>
             <div class="chat-input-row">
+              <input type="file" id="askFileInput" class="hidden" multiple accept="image/*,.pdf,.txt,.md,.csv,.docx,.xlsx" />
+              <button class="btn-ghost" id="askAttachBtn" onclick="document.getElementById('askFileInput').click()" title="Attach image, PDF or document">📎</button>
               <textarea id="askInput" rows="2" placeholder="Ask V or convene the 3-role Local Council..."></textarea>
               <button class="btn-primary" id="askSendBtn" onclick="sendAskV()">Send</button>
             </div>
@@ -252,6 +258,71 @@
             </div>
           </div>
           <div id="pitchOutput" class="card mt-20 hidden"></div>
+        </section>
+
+        <!-- 5B. STUDIO (Universe Decks, Reality Finance, Decision Matrix, NEC Command Center) -->
+        <section id="tab-studio" class="tab-panel">
+          <div class="card">
+            <h3>Deck Studio — AI Story → Themed PPTX (Universe Engine)</h3>
+            <p class="muted" style="font-size:12.5px;">Generates a full narrative deck spec via your local model, then renders an editable .pptx. Defaults to the Paper &amp; Ink editorial theme.</p>
+            <div class="form-grid">
+              <div><label>Deck Title</label><input id="studioDeckTitle" type="text" value="NEC Final Round Pitch" /></div>
+              <div><label>Purpose</label>
+                <select id="studioDeckPurpose"><option>Investor Pitch</option><option>NEC Competition</option><option>Academic Defense</option><option>Sponsorship Proposal</option></select>
+              </div>
+              <div><label>Audience</label><input id="studioDeckAudience" type="text" value="Judges & Seed Investors" /></div>
+              <div><label>Industry</label><input id="studioDeckIndustry" type="text" value="Technology" /></div>
+              <div><label>Duration (min)</label><input id="studioDeckDuration" type="number" value="10" /></div>
+            </div>
+            <label class="mt-12">Concept / One-line description</label>
+            <textarea id="studioDeckConcept" rows="2">An AI-assisted campus marketplace for refurbished electronics with verified unit economics.</textarea>
+            <div class="row-actions">
+              <button class="btn-ghost" onclick="studioBuildStory(false)">Preview Story Spec</button>
+              <button class="btn-primary" onclick="studioBuildStory(true)">Build &amp; Render PPTX</button>
+            </div>
+          </div>
+          <div id="studioDeckOutput" class="card mt-20 hidden"></div>
+
+          <div class="card mt-20">
+            <h3>Reality Finance — 4-Scenario Stress Model</h3>
+            <p class="muted" style="font-size:12.5px;">Deterministic 36-month model: worst/base/best scenarios, sensitivity analysis, assumption register.</p>
+            <div class="form-grid-4">
+              <div><label>Business Name</label><input id="rfName" type="text" value="CampusCycle E-Waste" /></div>
+              <div><label>Months</label><input id="rfMonths" type="number" value="36" /></div>
+              <div><label>Initial Cash (INR)</label><input id="rfCash" type="number" value="500000" /></div>
+              <div><label>Monthly Leads</label><input id="rfLeads" type="number" value="120" /></div>
+              <div><label>Conversion Rate</label><input id="rfConv" type="number" step="0.01" value="0.30" /></div>
+              <div><label>Price / Unit (INR)</label><input id="rfPrice" type="number" value="1400" /></div>
+              <div><label>Monthly Churn</label><input id="rfChurn" type="number" step="0.01" value="0.055" /></div>
+            </div>
+            <div class="row-actions"><button class="btn-primary" onclick="studioRealityFinance()">Run Reality Model</button></div>
+          </div>
+          <div id="studioRealityOutput" class="card mt-20 hidden"></div>
+
+          <div class="card mt-20">
+            <h3>Decision Matrix — Strategy Ranking</h3>
+            <p class="muted" style="font-size:12.5px;">Ranks strategies across profitability, capital, scalability, execution, risk, impact &amp; evidence.</p>
+            <div class="row-actions"><button class="btn-primary" onclick="studioDecisionMatrix()">Run CampusCycle 5-Strategy Matrix</button></div>
+          </div>
+          <div id="studioMatrixOutput" class="card mt-20 hidden"></div>
+
+          <div class="card mt-20">
+            <h3>NEC Command Center</h3>
+            <p class="muted" style="font-size:12.5px;">Judge simulation, surprise twists, E-Cell ops P&amp;L, and persistent team rotation.</p>
+            <div class="form-grid">
+              <div><label>Scenario Title</label><input id="ccTitle" type="text" value="Case Battle Round" /></div>
+              <div><label>Scenario Prompt</label><input id="ccPrompt" type="text" value="A university E-Cell must decide whether to host a national startup summit with 2,500 attendees." /></div>
+            </div>
+            <label class="mt-12">Your Submission (for judge evaluation)</label>
+            <textarea id="ccSubmission" rows="3">We recommend a hybrid ticketing model with tiered sponsorships, anchored by 3 anchor sponsors and campus volunteers for ops.</textarea>
+            <div class="row-actions">
+              <button class="btn-ghost" onclick="studioNecJudge()">Judge-Evaluate Submission</button>
+              <button class="btn-ghost" onclick="studioNecEcell()">Run E-Cell Ops P&amp;L</button>
+              <button class="btn-ghost" onclick="studioNecRotate()">Rotate Team Roles</button>
+              <button class="btn-ghost" onclick="studioNecOverview()">Refresh Overview</button>
+            </div>
+          </div>
+          <div id="studioNecOutput" class="card mt-20 hidden"></div>
         </section>
 
         <!-- 6. FINANCIAL STUDIO -->
@@ -537,7 +608,7 @@
         <section id="tab-training" class="tab-panel">
           <div class="card">
             <h3>MLX-LM Training Lab (Apple Silicon LoRA)</h3>
-            <p class="muted">Automatically unloads Ollama models before fine-tuning to stay safely within 16 GB unified memory.</p>
+            <p class="muted">Automatically unloads Ollama models before fine-tuning to stay safely within unified memory.</p>
             <div class="row-actions">
               <button class="btn-ghost" onclick="prepareStarterDataset()">1. Prepare Starter Business Dataset</button>
               <button class="btn-primary" onclick="runTraining()">2. Run LoRA Experiment (20 iters)</button>
@@ -554,10 +625,10 @@
         <section id="tab-settings" class="tab-panel">
           <div class="card">
             <div class="row-actions" style="margin-top:0;">
-              <h3>Odysseus Hardware Cookbook (16 GB Mac • 10–12 GB Model Budget)</h3>
+              <h3>Hardware Cookbook</h3>
               <button class="btn-sm btn-ghost" onclick="loadModelsCookbook()">Refresh Cookbook</button>
             </div>
-            <p class="muted">Flash Attention (`1`) and `q8_0` KV cache are active. Never exceed 12 GB total model RAM on 16 GB teammates' Macs.</p>
+            <p class="muted">Flash Attention (`1`) and `q8_0` KV cache are active. Keep total model RAM within your Mac's unified memory budget.</p>
             <div class="form-grid mt-12">
               <div>
                 <label>Active Resident Model</label>
@@ -575,7 +646,7 @@
 
           <div class="card mt-20">
             <h3>AirLLM Heavy 70B+ Local Runner (Optional Offline SSD Stream)</h3>
-            <p class="muted">Streams model layers one-by-one from SSD so 8B–70B+ Llama/Mistral models run in 16 GB RAM (~20s/tok for 8B, ~2.5–3m/tok for 70B). Best for offline batch verification.</p>
+            <p class="muted">Streams model layers one-by-one from SSD for models too large for RAM. Best for offline batch verification on capable hardware.</p>
             <div class="mt-12"><span class="chip" id="airllmStatusChip">AirLLM: Checking...</span></div>
             <div class="form-grid mt-12">
               <div>
@@ -603,6 +674,6 @@
   </div>
 
   <script src="/static/calculator.js?v=1.0.0"></script>
-  <script src="/static/app.js?v=1.0.2"></script>
+  <script src="/static/app.js?v=1.3.0"></script>
 </body>
 </html>

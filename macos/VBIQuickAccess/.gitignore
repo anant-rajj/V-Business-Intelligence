@@ -1,0 +1,5 @@
+.build/
+VBIQuickAccess.app/
+.swiftpm/
+*.xcodeproj
+.DS_Store

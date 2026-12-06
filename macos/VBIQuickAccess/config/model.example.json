@@ -1,0 +1,13 @@
+{
+  "_comment": "Copy to ~/.config/vbi-quick-access/config.json — written automatically by scripts/setup.sh. These are the model identifiers the VBI backend actually uses; do not change them to a different model.",
+  "base_model": "gemma4:12b",
+  "vbi_model": "vbi-coach-gemma:latest",
+  "inference_runtime": "ollama",
+  "ollama_url": "http://127.0.0.1:11434",
+  "backend_url": "http://127.0.0.1:8001",
+  "default_mode": "chat",
+  "available_modes": ["chat", "coach", "council", "agent"],
+  "output_dir": "~/Documents/VBI/QuickAccess",
+  "notes_folder": "VBI",
+  "hotkey": { "key": "k", "modifiers": "cmd+shift" }
+}

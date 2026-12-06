@@ -99,7 +99,7 @@ class ResourceManager:
             if self._owner_tid == tid and self._lock_depth > 0:
                 self._lock_depth += 1
                 return True, "Acquired (reentrant)"
-        if not self._workload_sem.acquire(timeout=2.0):
+        if not self._workload_sem.acquire(timeout=300.0):
             return False, f"Busy with active workload: {self._active_workload or 'inference'}"
         with self._state_lock:
             self._owner_tid = tid

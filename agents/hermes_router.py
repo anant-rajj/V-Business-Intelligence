@@ -1,71 +1,10 @@
-"""Hermes-style 5-Skill Pre-LLM Router & NEC Dec 9 Simulators + Rubric Auto-Grader."""
+"""NEC Dec 9 Finals Simulators (quiz | gd | expo_qa) + Rubric Auto-Grader."""
 from typing import Any, Dict, List, Optional
 
 from core.config import settings
-from finance.calculator_tool import classify_formula_query, run_calculator_tool
 from inference.engine_router import inference_router
 from nec.workflow import _parse_json_safe
 from retrieval.engine import retrieval_engine
-
-
-HERMES_SKILLS = ("retrieve_nec", "calc", "finance_model", "slide_export", "red_team")
-
-
-def route_hermes_skill(query: str) -> Dict[str, Any]:
-    """Deterministic pre-LLM intent classifier selecting 1 of 5 Hermes skills."""
-    q = query.lower()
-    if any(k in q for k in ("calculate", "cac", "ltv", "payback", "gst", "runway", "nrr", "tam", "som", "break-even", "breakeven", "dilution")):
-        fid = classify_formula_query(q)
-        return {"skill": "calc", "args": {"formula_id": fid}, "confidence": 0.92}
-    if any(k in q for k in ("excel", "p&l", "financial model", "12-month", "cashflow")):
-        return {"skill": "finance_model", "args": {"months": 12}, "confidence": 0.9}
-    if any(k in q for k in ("pptx", "slide", "deck", "pitch deck", "export")):
-        return {"skill": "slide_export", "args": {"slides": 11}, "confidence": 0.88}
-    if any(k in q for k in ("attack", "red team", "red-team", "critique", "weakness", "qa", "q&a", "hostile")):
-        return {"skill": "red_team", "args": {"top_k": 4}, "confidence": 0.89}
-    return {"skill": "retrieve_nec", "args": {"top_k": 5}, "confidence": 0.85}
-
-
-def execute_hermes_skill(query: str, params: Optional[Dict[str, Any]] = None, model: Optional[str] = None) -> Dict[str, Any]:
-    """Execute the routed Hermes skill deterministically or with RAG-grounded local inference."""
-    route = route_hermes_skill(query)
-    skill = route["skill"]
-    args = params or {}
-
-    if skill == "calc":
-        fid = str(args.get("formula_id") or route["args"]["formula_id"])
-        calc_inputs = {k: float(v) for k, v in args.items() if k != "formula_id"}
-        result = run_calculator_tool(fid, calc_inputs)
-        return {"route": route, "result": result}
-
-    hits = retrieval_engine.search(query, top_k=int(args.get("top_k", 5)))
-    citations = [{"filename": h["filename"], "page_number": h["page_number"], "score": h["score"]} for h in hits]
-    ctx = "\n\n".join(f"[{h['filename']}, p.{h['page_number']}]\n{h['text']}" for h in hits)
-
-    if skill == "retrieve_nec" and args.get("retrieval_only"):
-        return {"route": route, "citations": citations, "hits": hits}
-
-    sys_prompt = (
-        "You are VBI NEC Red-Team Judge. Attack assumptions mercilessly and cite [filename, p.X]."
-        if skill == "red_team"
-        else "You are VBI NEC Grand Finale Coach. Cite [filename, p.X] and never invent metrics."
-    )
-    prompt = f"Verified Local Context:\n{ctx}\n\nRequest:\n{query}" if ctx else query
-    res = inference_router.generate(
-        prompt=prompt,
-        backend=settings.DEFAULT_BACKEND,
-        model=model or settings.DEFAULT_MODEL,
-        system=sys_prompt,
-        temperature=0.25,
-        fallback_to_ollama=True,
-    )
-    return {
-        "route": route,
-        "citations": citations,
-        "reply": res.get("response", ""),
-        "model": res.get("model", model or settings.DEFAULT_MODEL),
-        "tokens_per_sec": res.get("tokens_per_sec", 0.0),
-    }
 
 
 def run_nec_simulator(

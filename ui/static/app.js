@@ -7,12 +7,72 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+// Compact offline markdown -> HTML: tables, headers, bold, code, lists, hr.
+function renderMarkdown(md) {
+  const lines = String(md || "").split("\n");
+  const out = [];
+  let i = 0, inCode = false, codeBuf = [];
+  const inline = (s) => escapeHtml(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  const isBlockStart = (s) => !s || /^[#|>`]/.test(s) || /^\s*[-*]\s/.test(s) || /^\s*\d+[.)]\s/.test(s) || s.includes("|");
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (ln.trim().startsWith("```")) {
+      if (inCode) { out.push(`<pre class="md-code">${escapeHtml(codeBuf.join("\n"))}</pre>`); codeBuf = []; inCode = false; }
+      else inCode = true;
+      i++; continue;
+    }
+    if (inCode) { codeBuf.push(ln); i++; continue; }
+    if (ln.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|?[\s:|-]*$/.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+      const cells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => inline(c.trim()));
+      const head = cells(ln);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) { rows.push(cells(lines[i])); i++; }
+      out.push(`<table class="md-table"><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+      continue;
+    }
+    const h = ln.match(/^(#{1,4})\s+(.*)/);
+    if (h) { const lvl = Math.min(h[1].length + 2, 6); out.push(`<h${lvl}>${inline(h[2])}</h${lvl}>`); i++; continue; }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(ln)) { out.push("<hr>"); i++; continue; }
+    if (/^\s*[-*]\s+/.test(ln)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) { items.push(`<li>${inline(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`); i++; }
+      out.push(`<ul>${items.join("")}</ul>`); continue;
+    }
+    if (/^\s*\d+[.)]\s+/.test(ln)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) { items.push(`<li>${inline(lines[i].replace(/^\s*\d+[.)]\s+/, ""))}</li>`); i++; }
+      out.push(`<ol>${items.join("")}</ol>`); continue;
+    }
+    if (ln.trim() === "") { i++; continue; }
+    let para = ln;
+    while (i + 1 < lines.length && lines[i + 1].trim() && !isBlockStart(lines[i + 1].trim())) { para += "\n" + lines[++i]; }
+    out.push(`<p>${inline(para).replace(/\n/g, "<br>")}</p>`);
+    i++;
+  }
+  return out.join("\n");
+}
+
 let currentConvId = null;
+let askMode = "coach"; // "coach" | "chat" | "council" | "agent"
 let necCasesCache = [];
 let activeNecWorkflowId = null;
 let activeNecStageNum = 1;
 let timerSeconds = 1800;
 let timerInterval = null;
+let askAbortController = null;
+
+function stopAskStream() {
+  if (askAbortController) {
+    askAbortController.abort();
+    askAbortController = null;
+  }
+  const stopBtn = document.getElementById("askStopBtn");
+  if (stopBtn) stopBtn.classList.add("hidden");
+}
 
 // --- Navigation ---
 document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -285,43 +345,236 @@ async function loadVaultDocs() {
 }
 
 // --- Ask V ---
+function switchAskMode(mode) {
+  askMode = mode;
+  const chatView = document.getElementById("chatMessages");
+  const councilView = document.getElementById("councilView");
+  const input = document.getElementById("askInput");
+  for (const [id, m] of [["modeBtnCoach", "coach"], ["modeBtnChat", "chat"], ["modeBtnCouncil", "council"], ["modeBtnAgent", "agent"]]) {
+    const b = document.getElementById(id);
+    if (b) b.className = `btn-sm ${m === mode ? "btn-primary" : "btn-ghost"}`;
+  }
+  if (mode === "council") {
+    chatView.classList.add("hidden");
+    councilView.classList.remove("hidden");
+    if (input) input.placeholder = "Topic for the 3-role Council (e.g. Should our E-Cell run a rural ed-tech pilot?)";
+  } else {
+    councilView.classList.add("hidden");
+    chatView.classList.remove("hidden");
+    if (input) input.placeholder = mode === "chat" ? "Chat normally — general questions welcome" : "Ask V — business, startup, finance, or NEC strategy";
+  }
+}
+
+function _setDag(nodeId, state) {
+  const el = document.getElementById(nodeId);
+  if (el) el.className = `dag-node ${state}`;
+}
+
+async function runCouncilDebate(topic) {
+  const m1 = document.getElementById("cMeta1"), m2 = document.getElementById("cMeta2"), m3 = document.getElementById("cMeta3");
+  document.getElementById("cBody1").textContent = "Strategist deliberating...";
+  document.getElementById("cBody2").textContent = "Waiting for Strategist thesis...";
+  document.getElementById("cBody3").textContent = "Waiting for Red-Team critique...";
+  document.getElementById("councilHandoffActions").classList.add("hidden");
+  document.getElementById("councilCitations").textContent = "";
+  _setDag("cDag1", "active"); _setDag("cDag2", "pending"); _setDag("cDag3", "pending");
+  if (m1) m1.textContent = "Running"; if (m2) m2.textContent = "Idle"; if (m3) m3.textContent = "Idle";
+  try {
+    const res = await api("/api/council/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ topic, use_rag: document.getElementById("askUseRag").checked }),
+    });
+    document.getElementById("cBody1").textContent = res.proposer?.content || "";
+    document.getElementById("cBody2").textContent = res.critic?.content || "";
+    const j = res.judge?.structured || {};
+    document.getElementById("cBody3").textContent =
+      `VERDICT: ${j.verdict || res.judge?.content || ""}\n\nConfidence: ${j.confidence || "-"}\n\nKey strengths:\n${(j.key_strengths || []).map((s) => "• " + s).join("\n")}\n\nCritical fixes:\n${(j.critical_fixes || []).map((s) => "• " + s).join("\n")}\n\nNext actions:\n${(j.next_actions || []).map((s) => "• " + s).join("\n")}`;
+    _setDag("cDag1", "done"); _setDag("cDag2", "done"); _setDag("cDag3", "done");
+    if (m1) m1.textContent = `${res.proposer?.tokens_per_sec || 0} tok/s`;
+    if (m2) m2.textContent = `${res.critic?.tokens_per_sec || 0} tok/s`;
+    if (m3) m3.textContent = `${res.judge?.tokens_per_sec || 0} tok/s`;
+    document.getElementById("councilHandoffActions").classList.remove("hidden");
+    const cites = res.citations || [];
+    document.getElementById("councilCitations").textContent = cites.length
+      ? "Sources: " + cites.map((c) => `${c.filename} (p.${c.page_number})`).join(", ")
+      : "";
+    window._lastCouncilTopic = topic;
+  } catch (e) {
+    document.getElementById("cBody3").textContent = `Council error: ${e.message}`;
+    _setDag("cDag1", "error"); _setDag("cDag2", "error"); _setDag("cDag3", "error");
+  }
+}
+
+function handoffCouncilTo(target) {
+  const topic = window._lastCouncilTopic || "";
+  if (target === "research") {
+    switchTab("research");
+    const el = document.getElementById("researchQuestion");
+    if (el && topic) el.value = `Deep-dive and expand this council-validated venture decision:\n\n${topic}`;
+  } else if (target === "nec") {
+    switchTab("nec");
+    const el = document.querySelector("#tab-nec textarea") || document.getElementById("necPrompt");
+    if (el && topic) el.value = topic;
+  }
+}
+
+let pendingAttachments = [];
+
+const _askFileInput = document.getElementById("askFileInput");
+if (_askFileInput) {
+  _askFileInput.addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    for (const f of files.slice(0, 4)) {
+      const fd = new FormData();
+      fd.append("file", f);
+      try {
+        const res = await fetch("/api/attachments", { method: "POST", body: fd });
+        if (!res.ok) throw new Error((await res.json()).detail || "upload failed");
+        const meta = await res.json();
+        pendingAttachments.push({ filename: meta.filename, name: f.name, kind: meta.kind });
+        renderAttachmentChips();
+      } catch (err) {
+        alert(`Could not attach ${f.name}: ${err.message}`);
+      }
+    }
+  });
+}
+
+function renderAttachmentChips() {
+  const box = document.getElementById("askAttachments");
+  if (!box) return;
+  if (!pendingAttachments.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+  box.classList.remove("hidden");
+  box.innerHTML = pendingAttachments.map((a, i) =>
+    `<span class="att-chip">${a.kind === "image" ? "🖼" : "📄"} ${escapeHtml(a.name)} <button onclick="removeAttachment(${i})" title="Remove">×</button></span>`
+  ).join("");
+}
+
+function removeAttachment(i) {
+  pendingAttachments.splice(i, 1);
+  renderAttachmentChips();
+}
+
+function clearAttachments() {
+  pendingAttachments = [];
+  renderAttachmentChips();
+}
+
 async function sendAskV() {
   const input = document.getElementById("askInput");
   const msg = input.value.trim();
-  if (!msg) return;
+  if (!msg && !pendingAttachments.length) return;
+  if (askMode === "council") {
+    input.value = "";
+    clearAttachments();
+    return runCouncilDebate(msg);
+  }
   input.value = "";
   const box = document.getElementById("chatMessages");
-  box.innerHTML += `<div class="msg user">${msg}</div>`;
+  const userDiv = document.createElement("div");
+  userDiv.className = "msg user";
+  userDiv.textContent = msg;
+  box.appendChild(userDiv);
   const thinking = document.createElement("div");
   thinking.className = "msg assistant";
   thinking.textContent = "Thinking locally...";
   box.appendChild(thinking);
   box.scrollTop = box.scrollHeight;
 
+  const stopBtn = document.getElementById("askStopBtn");
   try {
     const airllmPath = (document.getElementById("askAirllmPath")?.value || "").trim();
     const selectedBackend = document.getElementById("hudBackendSelect")?.value || "ollama";
     const selectedModel = document.getElementById("hudModelSelect")?.value || null;
+    const useStream = Boolean(document.getElementById("askStreamToggle")?.checked) && selectedBackend === "ollama";
     const payload = {
       message: msg,
       conversation_id: currentConvId,
       backend: selectedBackend,
       use_rag: document.getElementById("askUseRag").checked,
+      mode: askMode === "agent" ? "agent" : (askMode === "chat" ? "chat" : "coach"),
     };
+    if (pendingAttachments.length) payload.attachments = pendingAttachments.map((a) => a.filename);
     if (selectedBackend === "airllm" && airllmPath) payload.model = airllmPath;
     else if (selectedModel) payload.model = selectedModel;
-    const res = await api("/api/ask", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    currentConvId = res.conversation_id;
-    const cites = res.citations.length ? `\n\nSources: ${res.citations.map((c) => `${c.filename} (p.${c.page_number})`).join(", ")}` : "";
-    thinking.textContent = `${res.reply}${cites}\n\n[${res.backend || selectedBackend} • ${res.model} • ${res.tokens_per_sec} tok/s]`;
-    const perf = document.getElementById("hudPerfPill");
-    if (perf && res.tokens_per_sec) perf.textContent = `⚡ ${res.tokens_per_sec} tok/s • ${Math.round(res.duration_ms || 0)} ms`;
+    const attNote = pendingAttachments.length ? `\n\n[${pendingAttachments.length} attachment(s): ${pendingAttachments.map((a) => a.name).join(", ")}]` : "";
+    userDiv.textContent = msg + attNote;
+
+    if (useStream) {
+      if (askAbortController) askAbortController.abort();
+      askAbortController = new AbortController();
+      if (stopBtn) stopBtn.classList.remove("hidden");
+      const resp = await fetch("/api/ask/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: askAbortController.signal,
+      });
+      if (!resp.ok || !resp.body) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.detail || "Stream request failed");
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let replyText = "";
+      let citations = [];
+      let doneMeta = null;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() || "";
+        for (const ev of events) {
+          const line = ev.split("\n").find((l) => l.startsWith("data: "));
+          if (!line) continue;
+          const chunk = JSON.parse(line.slice(6));
+          if (chunk.type === "citations") {
+            citations = chunk.citations || [];
+          } else if (chunk.type === "token") {
+            replyText += chunk.delta || "";
+            thinking.innerHTML = renderMarkdown(replyText);
+            const perf = document.getElementById("hudPerfPill");
+            if (perf && chunk.tokens_per_sec) perf.textContent = `⚡ ${chunk.tokens_per_sec} tok/s • streaming`;
+            box.scrollTop = box.scrollHeight;
+          } else if (chunk.type === "done") {
+            doneMeta = chunk;
+            const perf = document.getElementById("hudPerfPill");
+            if (perf && chunk.tokens_per_sec) perf.textContent = `⚡ ${chunk.tokens_per_sec} tok/s • ${Math.round((chunk.total_duration_sec || 0) * 1000)} ms`;
+          } else if (chunk.type === "error") {
+            throw new Error(chunk.detail || "Streaming error");
+          }
+        }
+      }
+      const cites = citations.length ? `\n\nSources: ${citations.map((c) => `${c.filename} (p.${c.page_number})`).join(", ")}` : "";
+      const footer = doneMeta ? `\n\n[${(doneMeta.model || selectedModel || "").replace("vbi-coach-gemma:latest", "Gemma 4 12B · VBI Coach").replace("gemma4:12b", "Gemma 4 12B")} • local • ${doneMeta.tokens_per_sec || 0} tok/s]` : "";
+      thinking.innerHTML = renderMarkdown(`${replyText}${cites}${footer}`);
+    } else {
+      const res = await api("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      currentConvId = res.conversation_id;
+      const cites = res.citations.length ? `\n\nSources: ${res.citations.map((c) => `${c.filename} (p.${c.page_number})`).join(", ")}` : "";
+      const _mn = (res.model || "").replace("vbi-coach-gemma:latest", "Gemma 4 12B · VBI Coach").replace("gemma4:12b", "Gemma 4 12B");
+      thinking.innerHTML = renderMarkdown(`${res.reply}${cites}\n\n[${_mn} • local • ${res.tokens_per_sec} tok/s]`);
+      const perf = document.getElementById("hudPerfPill");
+      if (perf && res.tokens_per_sec) perf.textContent = `⚡ ${res.tokens_per_sec} tok/s • ${Math.round(res.duration_ms || 0)} ms`;
+    }
   } catch (e) {
-    thinking.textContent = `Error: ${e.message}`;
+    if (e.name === "AbortError") {
+      thinking.textContent += "\n\n[Stopped by user]";
+    } else {
+      thinking.textContent = `Error: ${e.message}`;
+    }
+  } finally {
+    askAbortController = null;
+    if (stopBtn) stopBtn.classList.add("hidden");
+    clearAttachments();
   }
   box.scrollTop = box.scrollHeight;
 }
@@ -560,6 +813,26 @@ async function unloadAllModels() {
   refreshStatus();
 }
 
+async function toggleLlm() {
+  const btn = document.getElementById("llmToggleBtn");
+  try {
+    const s = await api("/api/status");
+    const loaded = (s.running_models || []).length > 0;
+    if (loaded) {
+      btn.textContent = "⏻ Unloading…";
+      await api("/api/models/unload", { method: "POST" });
+      btn.textContent = "⏻ LLM cold";
+    } else {
+      btn.textContent = "⏻ Warming…";
+      await api("/api/models/warmup", { method: "POST" });
+      btn.textContent = "⏻ LLM ready";
+    }
+  } catch (e) {
+    btn.textContent = "⏻ LLM error";
+  }
+  setTimeout(refreshStatus, 500);
+}
+
 // --- Tools, Skills & Repos Hub (100% Offline) ---
 async function loadHubOverview() {
   try {
@@ -776,3 +1049,145 @@ async function loadModelsCookbook() {
     if (bar) bar.textContent = `Cookbook error: ${e.message}`;
   }
 }
+
+// --- Studio Tab (Universe Decks, Reality Finance, Decision Matrix, NEC Command Center) ---
+function _showOut(id, html) {
+  const el = document.getElementById(id);
+  el.classList.remove("hidden");
+  el.innerHTML = `<div class="muted" style="margin-bottom:8px;">${new Date().toLocaleTimeString()}</div>` + html;
+}
+
+async function studioBuildStory(render) {
+  const out = document.getElementById("studioDeckOutput");
+  out.classList.remove("hidden");
+  out.innerHTML = '<div class="muted">Generating story spec via local model…</div>';
+  try {
+    const spec = await api("/api/universe/story", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: document.getElementById("studioDeckTitle").value,
+        concept: document.getElementById("studioDeckConcept").value,
+        purpose: document.getElementById("studioDeckPurpose").value,
+        audience: document.getElementById("studioDeckAudience").value,
+        industry: document.getElementById("studioDeckIndustry").value,
+        duration_minutes: parseInt(document.getElementById("studioDeckDuration").value) || 10,
+        use_llm: true,
+      }),
+    });
+    if (!render) {
+      const slides = (spec.slides || []).map((s) => `<li><strong>${escapeHtml(s.title)}</strong> — ${(s.bullets || []).map(escapeHtml).join("; ")}</li>`).join("");
+      _showOut("studioDeckOutput", `<h4>${escapeHtml(spec.title || "Story Spec")}</h4><p class="muted">Theme: ${escapeHtml(spec.theme_id || "")} | ${escapeHtml(spec.audience || "")}</p><ul>${slides}</ul>`);
+      return;
+    }
+    spec.theme_id = "paper_ink";
+    out.innerHTML = '<div class="muted">Rendering themed PPTX…</div>';
+    const res = await api("/api/universe/render", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(spec),
+    });
+    const fp = res.filepath || res.path || "";
+    _showOut("studioDeckOutput",
+      `<h4>Deck rendered</h4><p>${escapeHtml(fp)}</p>
+       <div class="row-actions">
+         <a class="btn-primary" href="/api/outputs/download?path=${encodeURIComponent(fp)}">Download .pptx</a>
+         <button class="btn-ghost" onclick="studioOpenPptx('${escapeHtml(fp)}')">Open in PowerPoint</button>
+       </div>`);
+  } catch (e) { _showOut("studioDeckOutput", `<div style="color:var(--danger)">Error: ${escapeHtml(e.message)}</div>`); }
+}
+
+async function studioOpenPptx(fp) {
+  try { await api("/api/presentations/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filepath: fp }) }); }
+  catch (e) { alert("Open failed: " + e.message); }
+}
+
+async function studioRealityFinance() {
+  const out = document.getElementById("studioRealityOutput");
+  out.classList.remove("hidden"); out.innerHTML = '<div class="muted">Running 36-month stress model…</div>';
+  try {
+    const d = await api("/api/finance/reality-model", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        business_name: document.getElementById("rfName").value,
+        months: parseInt(document.getElementById("rfMonths").value) || 36,
+        initial_cash: parseFloat(document.getElementById("rfCash").value) || 500000,
+        monthly_leads: parseFloat(document.getElementById("rfLeads").value) || 120,
+        conversion_rate: parseFloat(document.getElementById("rfConv").value) || 0.3,
+        price_per_unit: parseFloat(document.getElementById("rfPrice").value) || 1400,
+        monthly_churn_rate: parseFloat(document.getElementById("rfChurn").value) || 0.055,
+        export_xlsx: false,
+      }),
+    });
+    const s = d.model.summary || {};
+    const rows = ["total_revenue","total_net_profit","ending_cash","gross_margin_pct","ltv_cac_ratio","payback_months","breakeven_units_monthly","min_cash_month"]
+      .map((k) => `<tr><td>${k.replace(/_/g," ")}</td><td><strong>${escapeHtml(String(s[k] ?? "—"))}</strong></td></tr>`).join("");
+    const scen = (d.scenarios || []).map((sc) => `<tr><td>${escapeHtml(sc.name || sc.scenario || "")}</td><td>${escapeHtml(String(sc.total_revenue ?? sc.revenue ?? ""))}</td><td>${escapeHtml(String(sc.total_net_profit ?? sc.net_profit ?? ""))}</td><td>${escapeHtml(String(sc.ending_cash ?? ""))}</td></tr>`).join("");
+    _showOut("studioRealityOutput",
+      `<h4>Reality Model — ${escapeHtml(d.model.inputs?.business_name || "")}</h4>
+       <table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>${rows}</tbody></table>
+       ${scen ? `<h4 style="margin-top:12px">Scenarios</h4><table><thead><tr><th>Scenario</th><th>Revenue</th><th>Net Profit</th><th>Ending Cash</th></tr></thead><tbody>${scen}</tbody></table>` : ""}`);
+  } catch (e) { _showOut("studioRealityOutput", `<div style="color:var(--danger)">Error: ${escapeHtml(e.message)}</div>`); }
+}
+
+async function studioDecisionMatrix() {
+  const out = document.getElementById("studioMatrixOutput");
+  out.classList.remove("hidden"); out.innerHTML = '<div class="muted">Ranking strategies…</div>';
+  try {
+    const d = await api("/api/strategy/decision-matrix", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const rows = (d.ranked_strategies || []).map((s, i) => `<tr><td>${i+1}</td><td>${escapeHtml(s.name)}</td><td>${escapeHtml(String(s.weighted_score))}</td><td>${escapeHtml(s.summary || "")}</td></tr>`).join("");
+    _showOut("studioMatrixOutput",
+      `<h4>Winner: ${escapeHtml(d.winner?.name || "")}</h4>
+       <p class="muted">${escapeHtml(d.why_winner_wins || "")}</p>
+       <table><thead><tr><th>#</th><th>Strategy</th><th>Score</th><th>Summary</th></tr></thead><tbody>${rows}</tbody></table>
+       <p class="muted" style="margin-top:8px"><strong>Could fail if:</strong> ${(d.winner?.failure_modes || []).map(escapeHtml).join("; ")}</p>`);
+  } catch (e) { _showOut("studioMatrixOutput", `<div style="color:var(--danger)">Error: ${escapeHtml(e.message)}</div>`); }
+}
+
+async function studioNecJudge() {
+  const out = document.getElementById("studioNecOutput");
+  out.classList.remove("hidden"); out.innerHTML = '<div class="muted">Judge evaluating…</div>';
+  try {
+    const d = await api("/api/nec/command-center/judge-evaluate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scenario_title: document.getElementById("ccTitle").value,
+        scenario_prompt: document.getElementById("ccPrompt").value,
+        submission_text: document.getElementById("ccSubmission").value,
+        use_llm: true,
+      }),
+    });
+    _showOut("studioNecOutput", `<h4>Judge Evaluation</h4><pre style="white-space:pre-wrap;font-size:12.5px">${escapeHtml(JSON.stringify(d, null, 2).slice(0, 4000))}</pre>`);
+  } catch (e) { _showOut("studioNecOutput", `<div style="color:var(--danger)">Error: ${escapeHtml(e.message)}</div>`); }
+}
+
+async function studioNecEcell() {
+  const out = document.getElementById("studioNecOutput");
+  out.classList.remove("hidden"); out.innerHTML = '<div class="muted">Computing ops P&amp;L…</div>';
+  try {
+    const d = await api("/api/nec/command-center/ecell-ops", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event_name: document.getElementById("ccTitle").value, expected_footfall: 2500 }),
+    });
+    _showOut("studioNecOutput", `<h4>E-Cell Ops Model</h4><pre style="white-space:pre-wrap;font-size:12.5px">${escapeHtml(JSON.stringify(d, null, 2).slice(0, 4000))}</pre>`);
+  } catch (e) { _showOut("studioNecOutput", `<div style="color:var(--danger)">Error: ${escapeHtml(e.message)}</div>`); }
+}
+
+async function studioNecRotate() {
+  const out = document.getElementById("studioNecOutput");
+  out.classList.remove("hidden"); out.innerHTML = '<div class="muted">Rotating roles…</div>';
+  try {
+    const d = await api("/api/nec/command-center/team/rotate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ increment: true }) });
+    _showOut("studioNecOutput", `<h4>Team Rotation</h4><pre style="white-space:pre-wrap;font-size:12.5px">${escapeHtml(JSON.stringify(d, null, 2).slice(0, 4000))}</pre>`);
+  } catch (e) { _showOut("studioNecOutput", `<div style="color:var(--danger)">Error: ${escapeHtml(e.message)}</div>`); }
+}
+
+async function studioNecOverview() {
+  const out = document.getElementById("studioNecOutput");
+  out.classList.remove("hidden"); out.innerHTML = '<div class="muted">Loading overview…</div>';
+  try {
+    const d = await api("/api/nec/command-center/overview");
+    const modes = Object.entries(d.restriction_modes || {}).map(([k, m]) => `<tr><td>${escapeHtml(m.label || k)}</td><td>${m.ai_allowed ? "AI allowed" : "No AI"} | ${m.internet_allowed ? "Net" : "Offline"}</td></tr>`).join("");
+    _showOut("studioNecOutput", `<h4>Command Center Overview</h4><table><thead><tr><th>Restriction Mode</th><th>Rules</th></tr></thead><tbody>${modes}</tbody></table>`);
+  } catch (e) { _showOut("studioNecOutput", `<div style="color:var(--danger)">Error: ${escapeHtml(e.message)}</div>`); }
+}
+
+// Mark app as open on any page load (browser or GUI webview).
+fetch("/api/system/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"state":"open"}' }).catch(() => {});

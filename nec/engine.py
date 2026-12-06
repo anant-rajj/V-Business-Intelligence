@@ -9,6 +9,7 @@ from finance.engine import FinancialInputs, compute_financial_model, export_fina
 from inference.engine_router import inference_router
 from presentations.generator import create_pptx, export_to_pdf
 from retrieval.engine import retrieval_engine
+from retrieval.procedure_router import format_procedure_context, route_query_procedures
 
 
 CASES_PATH = Path(__file__).resolve().parent / "cases.json"
@@ -41,7 +42,8 @@ def solve_nec_challenge(
     effective_prompt = selected_case["prompt"] if selected_case else prompt_text
     effective_title = case_title or (selected_case["title"] if selected_case else "NEC Custom Challenge")
 
-    # Retrieve relevant local business & NEC knowledge
+    # Retrieve relevant local business & NEC knowledge + procedural hints
+    proc_block = format_procedure_context(route_query_procedures(f"{mode} {effective_title} {effective_prompt}", max_matches=2))
     hits = retrieval_engine.search(f"{mode} {effective_title} {effective_prompt}", top_k=5)
     local_context = "\n\n".join(f"[{h['filename']}, p.{h['page_number']}]\n{h['text']}" for h in hits)
 
@@ -65,6 +67,7 @@ def solve_nec_challenge(
         f"Time Limit: {duration_minutes} minutes\n"
         f"Challenge Title: {effective_title}\n"
         f"Challenge Brief: {effective_prompt}\n\n"
+        f"{proc_block}\n\n"
         f"Local Knowledge Context:\n{local_context or 'None'}\n\n"
         "Provide a crisp, competition-winning JSON response."
     )
