@@ -40,6 +40,11 @@ from .schemas import (
     parse_slide_briefs,
 )
 from .story_architect import build_explicit_outline, infer_arc, merge_planned_gaps
+from presentations.chat_intent import (
+    clarification_question,
+    detect_slide_count,
+    extract_topic,
+)
 
 ProgressCB = Optional[Callable[[str, int], None]]
 
@@ -97,6 +102,16 @@ def run_intelligence_engine(
         return {"engine_result": res, "report": report.model_dump()}
 
     # ------------------------------------------------ mode A: new deck
+    # Subject guard: a deck request with no topic and no per-slide instructions
+    # must ask, never invent a company/industry/statistics.
+    if not briefs and extract_topic(clean) is None:
+        n = req.slide_count or detect_slide_count(clean)
+        return {
+            "needs_clarification": True,
+            "question": clarification_question(n),
+            "slide_count": n,
+        }
+
     _emit(progress_cb, "Understanding objective, audience & depth...", 8)
     brief, model_used = understand_request(clean)
     if req.slide_count:

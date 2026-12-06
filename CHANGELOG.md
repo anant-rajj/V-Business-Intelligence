@@ -5,6 +5,22 @@ All notable changes to V Business Intelligence.
 ## [Unreleased]
 
 ### Added
+- **Chat → deck routing** (`presentations/chat_intent.py` + `app/server.py`):
+  presentation-creation requests in `/api/ask`, `/api/ask/stream` and
+  `/api/v1/quick-access/run` now route to the Presentation Intelligence
+  Engine instead of the chat model improvising an outline. Subject-less
+  requests ("make me a 7 slide presentation") get exactly one clarifying
+  question; a bare-topic follow-up in the same conversation builds the deck.
+  Finished decks return a jargon-free summary (file, slide count, sources,
+  assumptions) and are opened via the OS. SSE streaming emits live engine
+  progress as `status` events.
+- **No-invention guards**: engine returns `needs_clarification` when Mode-A
+  prompts have no topic and no `Slide N:` briefs; slide-content prompts now
+  mandate factual discipline (facts only from the request or Knowledge Vault,
+  unsupported numbers omitted or labeled estimate/assumption, no bracket
+  placeholders, jargon explained); QC deterministically strips `[Placeholder]`
+  tokens from all user-facing slide text.
+- **Unified installer/doctor/launch/uninstall scripts** (`scripts/`).
 - **Presentation Intelligence Engine V2** (`presentations/intelligence/`):
   staged pipeline — intake with explicit `Slide N:` brief parsing, Mode-B
   editing of existing `.pptx` (inspect → backup → scoped LLM revision →

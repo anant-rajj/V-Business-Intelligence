@@ -198,6 +198,7 @@ def plan_outline(prompt: str, brief: Dict[str, Any], vault_hits: List[Dict[str, 
         "You are an elite presentation architect. Plan an exact slide-by-slide outline and return ONLY valid JSON: "
         '{"slides": [{"slide_index": 1, "role": "...", "visual_type": "...", "title": "...", "key_message": "...", "needs_chart": false, "needs_table": false}]}. '
         "Every slide title MUST be a crisp Action Title communicating an insight (never a generic topic label like 'Overview' or 'Results'). "
+        "Titles and key messages must only reference subjects and facts present in the user request or vault excerpts — never invent company names, product names, statistics, or targets. "
         "Slide 1 MUST have role='cover' and visual_type='hero_cover'. "
         "Allowed visual_type values for slides 2..N: 'big_number', 'kpi_strip', 'chart_analysis', 'comparison_table', 'diagram_flow', 'pyramid_funnel', 'two_column_cards', 'timeline_roadmap', 'section_divider'. "
         "Vary visual_type across consecutive slides; include charts, tables, and diagrams where they improve communication.\n\n"
@@ -285,6 +286,9 @@ def generate_slides_content(
             "chart (null OR {chart_type: 'column'|'bar'|'line'|'line_markers'|'area'|'area_stacked'|'pie'|'doughnut'|'scatter'|'radar'|'column_stacked'|'bar_stacked', title, categories: [...], series: [{name, values: [numbers]}]} — pick the type that fits the data: column/bar for comparisons, line/area for trends over time, pie/doughnut for share-of-total (<=6 slices), scatter for correlation, radar for multi-attribute scoring), "
             "table (null OR {headers: [...], rows: [[...], [...]]}), "
             "visual_instructions (short design note), and notes (2-3 sentence speaker notes). "
+            "FACTUAL DISCIPLINE (mandatory): every proper noun, statistic, percentage, financial figure, market size, pilot result and growth target must come from the user request or the Knowledge Vault excerpts. "
+            "If a number is needed but unsupported, omit it or label it inline as '(estimate)' or '(assumption)'. NEVER output bracket placeholders like [Brand Name] or [Metric]. "
+            "Write for a business audience: explain jargon on first use, no internal layout codes.\n"
             f"Density rules: {skill.density_rules}\n{mastery}"
         )
         user_p = (
@@ -388,6 +392,36 @@ def _sanitize_table(table: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
     return {"headers": headers, "rows": rows}
 
 
+_PLACEHOLDER_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9&/.'+ -]{0,60})\]")
+
+
+def _strip_placeholders(text: str) -> tuple[str, int]:
+    """Turn '[Brand Name]' style placeholders into plain text; return (text, count)."""
+    return _PLACEHOLDER_RE.subn(r"\1", text or "")
+
+
+def _strip_dict_text(obj: Any) -> int:
+    """Recursively strip bracket placeholders from string values; returns count."""
+    count = 0
+    if isinstance(obj, str):
+        return 0  # handled by caller for known fields
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, str):
+                obj[k], n = _strip_placeholders(v)
+                count += n
+            elif isinstance(v, (dict, list)):
+                count += _strip_dict_text(v)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            if isinstance(v, str):
+                obj[i], n = _strip_placeholders(v)
+                count += n
+            elif isinstance(v, (dict, list)):
+                count += _strip_dict_text(v)
+    return count
+
+
 def validate_and_repair_slides(
     prompt: str,
     brief: Dict[str, Any],
@@ -451,6 +485,22 @@ def validate_and_repair_slides(
         if not s.get("notes"):
             s["notes"] = f"Present key takeaway for '{s['title']}' tailored to {brief['audience']}."
             repairs.append(f"Slide {idx}: added missing speaker notes")
+
+        # Remove unfilled bracket placeholders from all user-facing text.
+        ph_count = 0
+        for field in ("title", "subtitle", "notes", "visual_instructions"):
+            if isinstance(s.get(field), str):
+                s[field], n = _strip_placeholders(s[field])
+                ph_count += n
+        ph_count += _strip_dict_text(s.get("bullets"))
+        ph_count += _strip_dict_text(s.get("kpis"))
+        ph_count += _strip_dict_text(s.get("diagram_steps"))
+        ph_count += _strip_dict_text(s.get("table"))
+        if s.get("chart") and isinstance(s["chart"].get("title"), str):
+            s["chart"]["title"], n = _strip_placeholders(s["chart"]["title"])
+            ph_count += n
+        if ph_count:
+            repairs.append(f"Slide {idx}: removed {ph_count} bracket placeholder(s)")
 
     qc = {
         "slide_count": len(slides),
