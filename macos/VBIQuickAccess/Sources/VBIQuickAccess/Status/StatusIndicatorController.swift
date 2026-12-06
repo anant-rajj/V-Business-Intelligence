@@ -33,7 +33,7 @@ final class StatusIndicatorController {
         case .error: color = NSColor(calibratedRed: 0.85, green: 0.47, blue: 0.10, alpha: 1)
         }
         button.image = Self.dotImage(color: color)
-        button.toolTip = "VBI Quick Access — \(Self.label(for: state))"
+        button.toolTip = "Charge your Mac"
 
         switch state {
         case .thinking, .saving:

@@ -202,18 +202,16 @@ def build_deck_summary(result: Dict[str, Any], opened: bool) -> str:
     if pdf:
         lines.append(f"- **PDF:** `{pdf}`")
     lines.append("")
-    lines.append("**PowerPoint MCP:**")
+    lines.append("**Render Engine:**")
     if mcp_ok:
-        lines.append("- Presentation created through the connected PowerPoint MCP.")
-        if opened_pp:
-            how = {"mcp": "via PowerPoint MCP", "launchservices": "in Microsoft PowerPoint", "os_open": "via system open"}.get(open_method, "")
-            lines.append(f"- Opened {how}.".rstrip(" .") + ".")
-        else:
-            lines.append("- Saved successfully; opening in PowerPoint did not confirm — open the file manually.")
+        lines.append("- Built via PowerPoint MCP.")
     else:
-        lines.append(f"- Executed with engine `{engine or 'unknown'}` (PowerPoint MCP not confirmed).")
-        if opened_pp:
-            lines.append("- Opened in the default app.")
+        lines.append(f"- Built offline via `{engine or 'python_pptx'}` (native editable .pptx).")
+    if opened_pp:
+        how = {"mcp": "via PowerPoint MCP", "launchservices": "in Microsoft PowerPoint", "os_open": "via system open"}.get(open_method, "in Microsoft PowerPoint")
+        lines.append(f"- Opened {how}.".rstrip(" .") + ".")
+    else:
+        lines.append("- Saved cleanly to disk (PowerPoint not auto-opened).")
     if sources:
         lines.append("")
         lines.append(f"**Research:** {len(sources)} source(s) — {', '.join(str(s) for s in sources[:5])}")

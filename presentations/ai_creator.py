@@ -110,7 +110,7 @@ def understand_request(prompt: str) -> Tuple[Dict[str, Any], str]:
 
     brief = {
         "title": str(data.get("title") or prompt[:70]).strip(),
-        "subtitle": str(data.get("subtitle") or f"{skill.label} | Generated Locally by VBI").strip(),
+        "subtitle": str(data.get("subtitle") or "").strip(),
         "category": cat,
         "category_label": skill.label,
         "audience": str(data.get("audience") or "Decision Makers & Stakeholders").strip(),
@@ -123,7 +123,7 @@ def understand_request(prompt: str) -> Tuple[Dict[str, Any], str]:
     return brief, model_used
 
 
-def gather_knowledge_vault(prompt: str, brief: Dict[str, Any], top_k: int = 5) -> List[Dict[str, Any]]:
+def gather_knowledge_vault(prompt: str, brief: Dict[str, Any], top_k: int = 7) -> List[Dict[str, Any]]:
     """Stage 2: Retrieve supporting facts from local Knowledge Vault without inventing citations."""
     query = brief.get("vault_query") or prompt
     try:
@@ -267,8 +267,15 @@ def generate_slides_content(
     """Stage 5: Structured batch-by-batch slide generation (never one short LLM call for whole deck)."""
     skill = get_skill(brief["category"])
     mastery = retrieve_mastery_guidance(brief["category"], prompt, top_k=3)
+    skill_md_path = settings.BASE_DIR / "skills" / "pitch-deck-editorial" / "SKILL.md"
+    skill_md_excerpt = ""
+    if skill_md_path.exists():
+        try:
+            skill_md_excerpt = skill_md_path.read_text(encoding="utf-8", errors="ignore")[:1200]
+        except Exception:
+            skill_md_excerpt = ""
     vault_block = (
-        "\n".join(f"[{h['source']}]: {h['excerpt']}" for h in vault_hits[:4])
+        "\n".join(f"[{h['source']}]: {h['excerpt']}" for h in vault_hits[:6])
         if vault_hits
         else "No external Knowledge Vault excerpts used. Do NOT invent fake citations."
     )
@@ -278,18 +285,22 @@ def generate_slides_content(
     for start in range(0, len(outline), batch_size):
         batch = outline[start : start + batch_size]
         system = (
-            "You are a world-class presentation designer and domain expert. Generate detailed, concise, editable slide content "
+            "You are a world-class presentation designer and domain expert (McKinsey / Sequoia / ChatGPT-grade). Generate rich, concrete, editable slide content "
             "for ONLY the requested batch of slides. Return ONLY valid JSON: {\"slides\": [...]}. "
-            "Each slide object MUST contain: slide_index, visual_type, title (Action Title stating the insight), subtitle, bullets (list of 3-4 crisp strings, max 14 words each), "
-            "kpis (list of 1-3 dicts {label, value} when visual_type is kpi_strip or big_number), "
+            "Each slide object MUST contain: slide_index, visual_type, title (Action Title stating a specific conclusion or mechanism, NEVER generic filler), subtitle (1 crisp takeaway line), "
+            "bullets (list of 3-5 substantive strings formatted as 'Bold Lead-In: concrete mechanism, trade-off, or operational step', 14-24 words each — NEVER generic fluff like 'Empowering innovation'), "
+            "kpis (list of 2-3 dicts {label, value} ONLY when real numbers exist in the request/vault — otherwise []), "
             "diagram_steps (list of 3-4 dicts {step, detail} when visual_type is diagram_flow, pyramid_funnel, or timeline_roadmap), "
-            "chart (null OR {chart_type: 'column'|'bar'|'line'|'line_markers'|'area'|'area_stacked'|'pie'|'doughnut'|'scatter'|'radar'|'column_stacked'|'bar_stacked', title, categories: [...], series: [{name, values: [numbers]}]} — pick the type that fits the data: column/bar for comparisons, line/area for trends over time, pie/doughnut for share-of-total (<=6 slices), scatter for correlation, radar for multi-attribute scoring), "
+            "chart (null OR {chart_type: 'column'|'bar'|'line'|'line_markers'|'area'|'area_stacked'|'pie'|'doughnut'|'scatter'|'radar'|'column_stacked'|'bar_stacked', title, categories: [...], series: [{name, values: [numbers]}]}), "
             "table (null OR {headers: [...], rows: [[...], [...]]}), "
-            "visual_instructions (short design note), and notes (2-3 sentence speaker notes). "
-            "FACTUAL DISCIPLINE (mandatory): every proper noun, statistic, percentage, financial figure, market size, pilot result and growth target must come from the user request or the Knowledge Vault excerpts. "
-            "If a number is needed but unsupported, omit it or label it inline as '(estimate)' or '(assumption)'. NEVER output bracket placeholders like [Brand Name] or [Metric]. "
-            "Write for a business audience: explain jargon on first use, no internal layout codes.\n"
-            f"Density rules: {skill.density_rules}\n{mastery}"
+            "visual_instructions (short design note), and notes (3-4 sentence speaker notes explaining the slide narrative and any assumptions). "
+            "ZERO-HALLUCINATION & ANTI-SLOP RULES: NEVER invent fake KPI percentages (like '40%' or '60%'); if a metric is not in the user request or Knowledge Vault, omit it or mark '[Est. Benchmark]'. "
+            "BANNED FILLER WORDS: 'leverage', 'synergy', 'holistic', 'best-in-class', 'seamless', 'empowering', 'revolutionizing'. "
+            "When the Knowledge Vault has no domain data for the topic, STILL write complete, realistic, domain-accurate strategic/business content and label any illustrative numbers inline as '(estimate)' or '(illustrative)'. "
+            "NEVER output bracket placeholders like [Brand Name] or [Metric], and NEVER leave bullets empty or generic. "
+            "Write for a business audience: explain jargon on first use, no internal layout codes. "
+            "MATH & METRIC LOGIC: never misinterpret metrics (e.g. NRR < 100% is net contraction, NEVER call <100% NRR 'strong' or 'high'; burn multiple > 2.0x is inefficient).\n"
+            f"Density rules: {skill.density_rules}\n{mastery}\n{skill_md_excerpt}"
         )
         user_p = (
             f"Original Request: {prompt}\n"
@@ -578,7 +589,7 @@ def _write_run_report(
 
 def create_presentation_from_prompt(
     prompt: str,
-    render_engine: str = "powerpoint_mcp",
+    render_engine: str = "python_pptx",
     use_vault: bool = True,
     template_id: Optional[str] = None,
     progress_cb: Optional[Callable[[str, int], None]] = None,
@@ -672,7 +683,7 @@ def create_presentation_from_prompt(
 
 def retry_presentation_from_saved_spec(
     spec_path: str,
-    render_engine: str = "powerpoint_mcp",
+    render_engine: str = "python_pptx",
 ) -> Dict[str, Any]:
     """Retry PowerPoint MCP (or explicit python-pptx fallback) using an already-generated spec JSON."""
     p = Path(spec_path).resolve()

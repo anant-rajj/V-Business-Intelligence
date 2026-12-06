@@ -78,7 +78,11 @@ struct MarkdownRenderer: @unchecked Sendable {
             if let h = headingLevel(trimmed) {
                 flushPara()
                 let text = String(trimmed.dropFirst(h)).trimmingCharacters(in: .whitespaces)
-                html += "<h\(h)>\(inline(text, forNotes: forNotes))</h\(h)>\n"
+                if forNotes {
+                    html += "<h\(h) style=\"margin:12px 0 4px 0\"><b>\(inline(text, forNotes: forNotes))</b></h\(h)>\n"
+                } else {
+                    html += "<h\(h)>\(inline(text, forNotes: forNotes))</h\(h)>\n"
+                }
                 i += 1; continue
             }
 
@@ -140,8 +144,8 @@ struct MarkdownRenderer: @unchecked Sendable {
 
     private func isTableSeparator(_ s: String) -> Bool {
         let t = s.trimmingCharacters(in: .whitespaces)
-        guard t.contains("-") && t.contains("|") else { return false }
-        return t.allSatisfy { $0 == "|" || $0 == "-" || $0 == ":" || $0 == " " }
+        guard t.contains("-") && (t.contains("|") || t.contains("+")) else { return false }
+        return t.allSatisfy { $0 == "|" || $0 == "+" || $0 == "-" || $0 == ":" || $0 == " " || $0 == "\t" }
     }
 
     private func splitRow(_ line: String) -> [String] {
@@ -165,6 +169,26 @@ struct MarkdownRenderer: @unchecked Sendable {
             if t.isEmpty || !t.contains("|") { break }
             rows.append(splitRow(lines[i]))
             i += 1
+        }
+
+        if forNotes {
+            var html = "<table border=\"1\" cellspacing=\"0\" cellpadding=\"6\" style=\"border-collapse:collapse;width:100%;margin:8px 0\"><tr>"
+            for (idx, h) in header.enumerated() {
+                let al = idx < aligns.count && !aligns[idx].isEmpty ? aligns[idx] : "left"
+                html += "<th style=\"border:1px solid #d0d7de;padding:6px 10px;background-color:#f4f6fb;font-weight:bold;text-align:\(al)\"><b>\(inline(h, forNotes: true))</b></th>"
+            }
+            html += "</tr>"
+            for row in rows {
+                html += "<tr>"
+                for idx in 0..<header.count {
+                    let cell = idx < row.count ? row[idx] : ""
+                    let al = idx < aligns.count && !aligns[idx].isEmpty ? aligns[idx] : "left"
+                    html += "<td style=\"border:1px solid #d0d7de;padding:6px 10px;text-align:\(al)\">\(inline(cell, forNotes: true))</td>"
+                }
+                html += "</tr>"
+            }
+            html += "</table><br>\n"
+            return (html, i - start)
         }
 
         var html = "<table><thead><tr>"
@@ -308,33 +332,52 @@ struct MarkdownRenderer: @unchecked Sendable {
     private func inlineEmphasis(_ escaped: String) -> String {
         var s = escaped
         // Bold+italic ***x*** first, then **x**, then *x*, then ~~x~~
-        s = replacePairs(s, marker: "***", open: "<b><i>", close: "</i></b>")
-        s = replacePairs(s, marker: "**", open: "<b>", close: "</b>")
-        s = replacePairs(s, marker: "__", open: "<b>", close: "</b>")
-        s = replacePairs(s, marker: "~~", open: "<del>", close: "</del>")
-        // single * or _ italic — simple non-nested
-        s = replacePairs(s, marker: "*", open: "<i>", close: "</i>")
-        s = replacePairs(s, marker: "_", open: "<i>", close: "</i>")
+        s = replacePairs(s, marker: "***", open: "<b><i>", close: "</i></b>", requireTight: true)
+        s = replacePairs(s, marker: "**", open: "<b>", close: "</b>", requireTight: true)
+        s = replacePairs(s, marker: "__", open: "<b>", close: "</b>", requireTight: true)
+        s = replacePairs(s, marker: "~~", open: "<del>", close: "</del>", requireTight: true)
+        // single * or _ italic — skip spaces around * and underscores inside snake_case words
+        s = replacePairs(s, marker: "*", open: "<i>", close: "</i>", requireTight: true)
+        s = replacePairs(s, marker: "_", open: "<i>", close: "</i>", requireTight: true, skipWordInternal: true)
         return s
     }
 
     /// Replace `marker content marker` pairs non-greedily.
-    private func replacePairs(_ s: String, marker: String, open: String, close: String) -> String {
+    private func replacePairs(
+        _ s: String,
+        marker: String,
+        open: String,
+        close: String,
+        requireTight: Bool = false,
+        skipWordInternal: Bool = false
+    ) -> String {
         var result = ""
         var rest = Substring(s)
         while let start = rest.range(of: marker) {
             let before = rest[..<start.lowerBound]
-            result += before
             let afterStart = rest[start.upperBound...]
+            if skipWordInternal,
+               let prev = before.last, prev.isLetter || prev.isNumber,
+               let next = afterStart.first, next.isLetter || next.isNumber {
+                result += before + marker
+                rest = afterStart
+                continue
+            }
+            if requireTight, let firstChar = afterStart.first, firstChar.isWhitespace {
+                result += before + marker
+                rest = afterStart
+                continue
+            }
             if let end = afterStart.range(of: marker) {
                 let content = afterStart[..<end.lowerBound]
-                if !content.isEmpty {
-                    result += open + content + close
+                let validClose = !requireTight || !(content.last?.isWhitespace ?? true)
+                if !content.isEmpty && validClose {
+                    result += before + open + content + close
                     rest = afterStart[end.upperBound...]
                     continue
                 }
             }
-            result += marker
+            result += before + marker
             rest = afterStart
         }
         result += rest

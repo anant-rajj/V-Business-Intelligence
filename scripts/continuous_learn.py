@@ -35,7 +35,7 @@ CURRICULUM = [
 ]
 
 
-def run_learning_cycle(cycles: int = 1, model: str = "vbi-coach-gemma:latest") -> dict:
+def run_learning_cycle(cycles: int = 1, model: str = "vbi-coach-qwen:latest") -> dict:
     apply_offline_environment()
     apply_ollama_environment()
     out_dir = settings.KNOWLEDGE_LIBRARY_DIR / "auto_learned"
@@ -76,6 +76,6 @@ def run_learning_cycle(cycles: int = 1, model: str = "vbi-coach-gemma:latest") -
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cycles", type=int, default=1)
-    parser.add_argument("--model", type=str, default="vbi-coach-gemma:latest")
+    parser.add_argument("--model", type=str, default="vbi-coach-qwen:latest")
     args = parser.parse_args()
     print(json.dumps(run_learning_cycle(cycles=args.cycles, model=args.model), indent=2))

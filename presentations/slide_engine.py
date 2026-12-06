@@ -111,71 +111,28 @@ def _add_native_chart(slide, chart_spec: Dict[str, Any], theme: ThemeSpec, left:
 
 
 def _render_cover(slide, title: str, subtitle: str, theme: ThemeSpec, logo_path: Optional[str] = None) -> None:
-    _set_bg(slide, _rgb(theme.bg_hex))
-    style = theme.cover_style
+    # 100% plain white human-made cover: pure #FFFFFF, black/gray text, zero colored banners/bars/panels.
+    _set_bg(slide, _rgb("#FFFFFF"))
 
-    if style == "top_banner":
-        banner = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(13.333), Inches(1.4))
-        banner.fill.solid()
-        banner.fill.fore_color.rgb = _rgb(theme.primary_hex)
-        banner.line.fill.background()
-    elif style == "split_hero":
-        panel = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(8.6), Inches(0), Inches(4.733), Inches(7.5))
-        panel.fill.solid()
-        panel.fill.fore_color.rgb = _rgb(theme.surface_hex)
-        panel.line.fill.background()
-        accent = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(8.55), Inches(0), Inches(0.08), Inches(7.5))
-        accent.fill.solid()
-        accent.fill.fore_color.rgb = _rgb(theme.accent_hex)
-        accent.line.fill.background()
-    elif style == "diagonal_band":
-        band = slide.shapes.add_shape(MSO_SHAPE.PARALLELOGRAM, Inches(9.2), Inches(-0.5), Inches(4.8), Inches(8.5))
-        band.fill.solid()
-        band.fill.fore_color.rgb = _rgb(theme.primary_hex)
-        band.line.fill.background()
-    elif style == "left_bar":
-        bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.75), Inches(1.75), Inches(0.14), Inches(3.6))
-        bar.fill.solid()
-        bar.fill.fore_color.rgb = _rgb(theme.primary_hex)
-        bar.line.fill.background()
-
-    title_left = 1.2 if style != "centered_minimal" else 1.5
-    title_width = 7.0 if style in ("split_hero", "diagonal_band") else 10.5
-
-    # Executive category badge above cover title
-    badge_w = min(5.4, max(2.8, len(theme.category) * 0.13))
-    badge_left = title_left if style != "centered_minimal" else (13.333 - badge_w) / 2
-    badge = _add_card(slide, badge_left, 1.35, badge_w, 0.42, theme.surface_hex, theme.accent_hex)
-    bp = badge.text_frame.paragraphs[0]
-    bp.text = theme.category.upper()
-    bp.font.name = theme.body_font
-    bp.font.size = Pt(10)
-    bp.font.bold = True
-    bp.font.color.rgb = _rgb(theme.accent_hex)
-    bp.alignment = PP_ALIGN.CENTER
-
-    tb = slide.shapes.add_textbox(Inches(title_left), Inches(2.0), Inches(title_width), Inches(2.1))
+    tb = slide.shapes.add_textbox(Inches(0.9), Inches(2.2), Inches(11.5), Inches(2.0))
     tf = tb.text_frame
     tf.word_wrap = True
     p = tf.paragraphs[0]
     p.text = title
-    p.font.name = theme.title_font
+    p.font.name = "Calibri"
     p.font.size = Pt(38)
     p.font.bold = True
-    p.font.color.rgb = _rgb(theme.text_hex)
-    if style == "centered_minimal":
-        p.alignment = PP_ALIGN.CENTER
+    p.font.color.rgb = _rgb("#000000")
 
-    stb = slide.shapes.add_textbox(Inches(title_left), Inches(4.2), Inches(title_width), Inches(1.2))
-    stf = stb.text_frame
-    stf.word_wrap = True
-    sp = stf.paragraphs[0]
-    sp.text = subtitle
-    sp.font.name = theme.body_font
-    sp.font.size = Pt(19)
-    sp.font.color.rgb = _rgb(theme.muted_hex)
-    if style == "centered_minimal":
-        sp.alignment = PP_ALIGN.CENTER
+    if subtitle:
+        stb = slide.shapes.add_textbox(Inches(0.9), Inches(4.3), Inches(11.5), Inches(1.1))
+        stf = stb.text_frame
+        stf.word_wrap = True
+        sp = stf.paragraphs[0]
+        sp.text = subtitle
+        sp.font.name = "Calibri"
+        sp.font.size = Pt(18)
+        sp.font.color.rgb = _rgb("#595959")
 
     if logo_path and Path(logo_path).exists():
         try:
@@ -183,84 +140,116 @@ def _render_cover(slide, title: str, subtitle: str, theme: ThemeSpec, logo_path:
         except Exception:
             pass
 
-    ftb = slide.shapes.add_textbox(Inches(title_left), Inches(6.6), Inches(10.0), Inches(0.45))
-    fp = ftb.text_frame.paragraphs[0]
-    fp.text = f"V Business Intelligence  |  Theme: {theme.name}"
-    fp.font.name = theme.body_font
-    fp.font.size = Pt(11)
-    fp.font.color.rgb = _rgb(theme.accent_hex)
-    if style == "centered_minimal":
-        fp.alignment = PP_ALIGN.CENTER
-
 
 def _render_header(slide, title: str, theme: ThemeSpec, slide_num: int, attribution: str = "") -> None:
-    _set_bg(slide, _rgb(theme.bg_hex))
-    if theme.header_style == "pill":
-        pill = _add_card(slide, 0.65, 0.38, 12.0, 0.72, theme.surface_hex, theme.primary_hex)
-        pill.text_frame.text = ""
-    elif theme.header_style == "sidebar_tag":
-        tag = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.65), Inches(0.42), Inches(0.12), Inches(0.62))
-        tag.fill.solid()
-        tag.fill.fore_color.rgb = _rgb(theme.accent_hex)
-        tag.line.fill.background()
+    _set_bg(slide, _rgb("#FFFFFF"))
 
-    hdr = slide.shapes.add_textbox(Inches(0.85), Inches(0.42), Inches(11.5), Inches(0.65))
-    hp = hdr.text_frame.paragraphs[0]
+    hdr = slide.shapes.add_textbox(Inches(0.7), Inches(0.45), Inches(11.9), Inches(0.7))
+    htf = hdr.text_frame
+    htf.word_wrap = True
+    hp = htf.paragraphs[0]
     hp.text = title
-    hp.font.name = theme.title_font
+    hp.font.name = "Calibri"
     hp.font.size = Pt(24)
     hp.font.bold = True
-    hp.font.color.rgb = _rgb(theme.text_hex)
+    hp.font.color.rgb = _rgb("#000000")
 
-    if theme.header_style in ("underline", "minimal"):
-        line = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.65), Inches(1.18), Inches(12.0), Inches(0.03))
-        line.fill.solid()
-        line.fill.fore_color.rgb = _rgb(theme.primary_hex)
-        line.line.fill.background()
+    # Subtle 0.75pt light-gray rule (normal human PowerPoint style, zero colored bars)
+    line = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.7), Inches(1.22), Inches(11.9), Inches(0.012))
+    line.fill.solid()
+    line.fill.fore_color.rgb = _rgb("#D9D9D9")
+    line.line.fill.background()
 
-    # Footer + page number + attribution
     if attribution:
-        atb = slide.shapes.add_textbox(Inches(0.65), Inches(6.98), Inches(10.5), Inches(0.35))
+        atb = slide.shapes.add_textbox(Inches(0.7), Inches(6.95), Inches(10.5), Inches(0.35))
         ap = atb.text_frame.paragraphs[0]
         ap.text = attribution[:110]
-        ap.font.name = theme.body_font
-        ap.font.size = Pt(9)
-        ap.font.color.rgb = _rgb(theme.muted_hex)
+        ap.font.name = "Calibri"
+        ap.font.size = Pt(10)
+        ap.font.color.rgb = _rgb("#7F7F7F")
 
-    ntb = slide.shapes.add_textbox(Inches(12.0), Inches(6.95), Inches(0.75), Inches(0.35))
+    ntb = slide.shapes.add_textbox(Inches(12.0), Inches(6.95), Inches(0.65), Inches(0.35))
     np = ntb.text_frame.paragraphs[0]
     np.text = str(slide_num)
     np.alignment = PP_ALIGN.RIGHT
-    np.font.name = theme.body_font
-    np.font.size = Pt(11)
-    np.font.color.rgb = _rgb(theme.muted_hex)
+    np.font.name = "Calibri"
+    np.font.size = Pt(10)
+    np.font.color.rgb = _rgb("#7F7F7F")
 
 
-def _render_bullets_box(slide, bullets: List[str], theme: ThemeSpec, left: float, top: float, width: float, height: float, font_size: int = 16) -> None:
+def _style_table_cell_xml(cell, *, is_header: bool, is_last_row: bool, right_align: bool) -> None:
+    """Consultant-grade table borders: zero vertical borders, thin horizontal #CBD5E1 dividers only."""
+    from pptx.oxml import parse_xml
+    from pptx.oxml.ns import nsdecls
+
+    cell.margin_left = Inches(0.12)
+    cell.margin_right = Inches(0.12)
+    cell.margin_top = Inches(0.07)
+    cell.margin_bottom = Inches(0.07)
+    if cell.text_frame.paragraphs:
+        cell.text_frame.paragraphs[0].alignment = PP_ALIGN.RIGHT if right_align else PP_ALIGN.LEFT
+
+    tcPr = cell._tc.get_or_add_tcPr()
+    for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
+        existing = tcPr.find(f"{{{tcPr.nsmap['a']}}}{tag.split(':')[1]}")
+        if existing is not None:
+            tcPr.remove(existing)
+    no_line = lambda side: parse_xml(f'<a:{side} {nsdecls("a")} w="0"><a:noFill/></a:{side}>')
+    tcPr.append(no_line("lnL"))
+    tcPr.append(no_line("lnR"))
+    tcPr.append(no_line("lnT"))
+    if is_header:
+        tcPr.append(parse_xml(f'<a:lnB {nsdecls("a")} w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnB>'))
+    else:
+        col = "BFBFBF" if is_last_row else "D9D9D9"
+        w = "12700" if is_last_row else "6350"
+        tcPr.append(parse_xml(f'<a:lnB {nsdecls("a")} w="{w}"><a:solidFill><a:srgbClr val="{col}"/></a:solidFill></a:lnB>'))
+
+
+def _render_bullets_box(slide, bullets: List[str], theme: ThemeSpec, left: float, top: float, width: float, height: float, font_size: int = 15) -> None:
     tb = slide.shapes.add_textbox(Inches(left), Inches(top), Inches(width), Inches(height))
     tf = tb.text_frame
     tf.word_wrap = True
-    for i, b in enumerate(bullets[:7]):
+    for i, b in enumerate(bullets[:6]):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-        p.text = f"•  {b}"
-        p.font.name = theme.body_font
-        p.font.size = Pt(font_size)
-        p.font.color.rgb = _rgb(theme.text_hex)
-        p.space_after = Pt(10)
+        p.space_after = Pt(12)
+        if ":" in b and len(b.split(":", 1)[0]) <= 48:
+            lead, rest = b.split(":", 1)
+            r1 = p.add_run()
+            r1.text = f"•  {lead.strip()}: "
+            r1.font.name = theme.body_font
+            r1.font.size = Pt(font_size)
+            r1.font.bold = True
+            r1.font.color.rgb = _rgb(theme.text_hex)
+            r2 = p.add_run()
+            r2.text = rest.strip()
+            r2.font.name = theme.body_font
+            r2.font.size = Pt(font_size)
+            r2.font.bold = False
+            r2.font.color.rgb = _rgb("#334155")
+        else:
+            p.text = f"•  {b}"
+            p.font.name = theme.body_font
+            p.font.size = Pt(font_size)
+            p.font.color.rgb = _rgb(theme.text_hex)
 
 
 def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_num: int, attribution: str = "") -> None:
     if spec.get("role") == "section_divider":
-        _set_bg(slide, _rgb(theme.primary_hex))
+        _set_bg(slide, _rgb("#FFFFFF"))
+        bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.85), Inches(2.5), Inches(0.12), Inches(2.0))
+        bar.fill.solid()
+        bar.fill.fore_color.rgb = _rgb(theme.primary_hex)
+        bar.line.fill.background()
         tb = slide.shapes.add_textbox(Inches(1.2), Inches(2.6), Inches(10.9), Inches(2.0))
         tf = tb.text_frame
         tf.word_wrap = True
         p = tf.paragraphs[0]
         p.text = spec.get("title", f"Section {slide_num}")
         p.font.name = theme.title_font
-        p.font.size = Pt(36)
+        p.font.size = Pt(34)
         p.font.bold = True
-        p.font.color.rgb = _rgb(theme.bg_hex if theme.is_dark else "#FFFFFF")
+        p.font.color.rgb = _rgb(theme.text_hex)
         if spec.get("notes"):
             slide.notes_slide.notes_text_frame.text = str(spec["notes"])
         return
@@ -269,148 +258,121 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
     layout_id = spec.get("layout_id", "executive_summary__classic")
     family = layout_id.split("__")[0]
     variant = layout_id.split("__")[1] if "__" in layout_id else "classic"
-    bullets = [str(x) for x in spec.get("bullets", [])]
+    bullets = [str(x).strip() for x in (spec.get("bullets") or []) if str(x).strip()]
+    # Fallback: if diagram_steps was populated instead of bullets, render those cleanly so no slide is blank.
+    if not bullets and isinstance(spec.get("diagram_steps"), list):
+        for ds_item in spec["diagram_steps"]:
+            if isinstance(ds_item, dict):
+                st = str(ds_item.get("step") or "").strip()
+                dt = str(ds_item.get("detail") or "").strip()
+                if st and dt:
+                    bullets.append(f"{st}: {dt}")
+                elif st or dt:
+                    bullets.append(st or dt)
     table_data = spec.get("table")
     chart_data = spec.get("chart")
     kpis = spec.get("kpis", [])
 
-    # Speaker notes
     if spec.get("notes"):
         slide.notes_slide.notes_text_frame.text = str(spec["notes"])
 
-    # Optional KPI Callout Strip at top
+    # Clean KPI strip at top (subtle light fill, hairline border, no heavy boxes)
     top_y = 1.45
     if kpis:
         k_count = min(len(kpis), 4)
-        kw = (11.9 - 0.2 * (k_count - 1)) / k_count
+        kw = (11.9 - 0.25 * (k_count - 1)) / k_count
         for ki, kpi in enumerate(kpis[:k_count]):
-            kx = 0.7 + ki * (kw + 0.2)
-            kc = _add_card(slide, kx, 1.4, kw, 1.05, theme.surface_hex, theme.accent_hex)
+            kx = 0.7 + ki * (kw + 0.25)
+            kc = _add_card(slide, kx, 1.4, kw, 1.05, "#FFFFFF", "#D9D9D9")
             ktf = kc.text_frame
             ktf.word_wrap = True
             kp1 = ktf.paragraphs[0]
             kp1.text = str(kpi.get("value", "--"))
-            kp1.font.name = theme.title_font
-            kp1.font.size = Pt(20)
+            kp1.font.name = "Calibri"
+            kp1.font.size = Pt(22)
             kp1.font.bold = True
-            kp1.font.color.rgb = _rgb(theme.primary_hex)
+            kp1.font.color.rgb = _rgb("#000000")
             kp2 = ktf.add_paragraph()
             kp2.text = str(kpi.get("label", ""))
-            kp2.font.name = theme.body_font
+            kp2.font.name = "Calibri"
             kp2.font.size = Pt(11)
-            kp2.font.color.rgb = _rgb(theme.muted_hex)
-        top_y = 2.65
+            kp2.font.color.rgb = _rgb("#595959")
+        top_y = 2.75
 
-    # 1. Native Editable Table
+    # 1. Native Editable Table (human consulting style: navy header with white text, alternating light rows)
     if table_data and len(table_data) > 0:
         rows_n, cols_n = len(table_data), len(table_data[0])
-        tbl = slide.shapes.add_table(rows_n, cols_n, Inches(0.7), Inches(1.45), Inches(11.9), Inches(5.0)).table
+        tbl_h = min(5.0, max(1.6, 0.55 * rows_n))
+        tbl = slide.shapes.add_table(rows_n, cols_n, Inches(0.7), Inches(top_y), Inches(11.9), Inches(tbl_h)).table
         for r_i, row in enumerate(table_data):
             for c_i, val in enumerate(row):
                 cell = tbl.cell(r_i, c_i)
                 cell.fill.solid()
-                cell.fill.fore_color.rgb = _rgb(theme.primary_hex if r_i == 0 else theme.surface_hex)
+                if r_i == 0:
+                    cell.fill.fore_color.rgb = _rgb("#F2F2F2")
+                else:
+                    cell.fill.fore_color.rgb = _rgb("#FFFFFF")
                 cp = cell.text_frame.paragraphs[0]
-                cp.text = str(val)
-                cp.font.name = theme.body_font
-                cp.font.size = Pt(12)
+                s_val = str(val)
+                cp.text = s_val
+                cp.font.name = "Calibri"
+                cp.font.size = Pt(12 if r_i > 0 else 13)
                 cp.font.bold = (r_i == 0)
-                cp.font.color.rgb = _rgb(theme.bg_hex if r_i == 0 and theme.is_dark else theme.text_hex)
+                cp.font.color.rgb = _rgb("#000000")
+                is_num = r_i > 0 and any(ch.isdigit() for ch in s_val) and len(s_val) < 22
+                _style_table_cell_xml(cell, is_header=(r_i == 0), is_last_row=(r_i == rows_n - 1), right_align=is_num)
         return
 
-    # 2. Native Editable Chart + Insight Bullets
+    # 2. Native Editable Chart + Clean Borderless Insight Bullets
     if chart_data:
         if variant == "chart_left":
-            _add_native_chart(slide, chart_data, theme, 0.7, 1.45, 6.2, 5.1)
-            _add_card(slide, 7.1, 1.45, 5.5, 5.1, theme.surface_hex, theme.primary_hex)
-            _render_bullets_box(slide, bullets, theme, 7.35, 1.7, 5.0, 4.6, font_size=15)
+            _add_native_chart(slide, chart_data, theme, 0.7, top_y, 6.2, 6.6 - top_y)
+            _render_bullets_box(slide, bullets, theme, 7.2, top_y + 0.15, 5.4, 6.4 - top_y, font_size=15)
         else:
-            _add_card(slide, 0.7, 1.45, 5.5, 5.1, theme.surface_hex, theme.primary_hex)
-            _render_bullets_box(slide, bullets, theme, 0.95, 1.7, 5.0, 4.6, font_size=15)
-            _add_native_chart(slide, chart_data, theme, 6.45, 1.45, 6.2, 5.1)
+            _render_bullets_box(slide, bullets, theme, 0.7, top_y + 0.15, 5.4, 6.4 - top_y, font_size=15)
+            _add_native_chart(slide, chart_data, theme, 6.4, top_y, 6.2, 6.6 - top_y)
         return
 
-    # 3. Specialized Native Business Frameworks & Infographics
-    if family == "market_sizing":
-        # Concentric TAM/SAM/SOM native circles + cards on right
-        for idx, (lbl, sz, col) in enumerate([("TAM", 4.2, theme.surface_hex), ("SAM", 3.0, theme.primary_hex), ("SOM", 1.8, theme.accent_hex)]):
-            offset = (4.2 - sz) / 2
-            c = slide.shapes.add_shape(MSO_SHAPE.OVAL, Inches(0.9 + offset), Inches(1.6 + offset), Inches(sz), Inches(sz))
-            c.fill.solid()
-            c.fill.fore_color.rgb = _rgb(col)
-            c.line.color.rgb = _rgb(theme.text_hex)
-            p = c.text_frame.paragraphs[0]
-            p.text = lbl
-            p.font.bold = True
-            p.font.size = Pt(13)
-            p.font.color.rgb = _rgb(theme.bg_hex if col != theme.surface_hex else theme.text_hex)
-        _add_card(slide, 5.6, 1.55, 7.0, 4.9, theme.surface_hex, theme.primary_hex)
-        _render_bullets_box(slide, bullets, theme, 5.85, 1.8, 6.5, 4.4, font_size=15)
+    # 3. Clean 2-Column Split (separated by a thin vertical divider, NO chunky boxes)
+    if (family == "before_after" or variant in ("split_left", "split_right")) and len(bullets) >= 2:
+        mid = len(bullets) // 2
+        _render_bullets_box(slide, bullets[:mid], theme, 0.7, top_y + 0.1, 5.6, 6.5 - top_y, font_size=15)
+        vdiv = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(6.62), Inches(top_y + 0.1), Inches(0.015), Inches(4.8))
+        vdiv.fill.solid()
+        vdiv.fill.fore_color.rgb = _rgb("#CBD5E1")
+        vdiv.line.fill.background()
+        _render_bullets_box(slide, bullets[mid:], theme, 6.95, top_y + 0.1, 5.65, 6.5 - top_y, font_size=15)
         return
 
-    if family in ("process_diagram", "roadmap_timeline", "gantt_schedule"):
-        # Horizontal chevron process / milestone track
-        items = bullets[:5] or ["Phase 1: Discovery", "Phase 2: Pilot", "Phase 3: Scale"]
+    # 4. Clean Step/Timeline Track (subtle hairline border, no loud alternating colors)
+    if family in ("process_diagram", "roadmap_timeline", "gantt_schedule") and bullets:
+        items = bullets[:5]
         n = len(items)
-        w = (11.8 - 0.2 * (n - 1)) / n
+        w = (11.9 - 0.2 * (n - 1)) / n
         for i, txt in enumerate(items):
             x = 0.7 + i * (w + 0.2)
-            shp_type = MSO_SHAPE.CHEVRON if family == "process_diagram" else MSO_SHAPE.ROUNDED_RECTANGLE
-            card = slide.shapes.add_shape(shp_type, Inches(x), Inches(2.1), Inches(w), Inches(2.9))
-            card.fill.solid()
-            card.fill.fore_color.rgb = _rgb(theme.surface_hex)
-            card.line.color.rgb = _rgb(theme.primary_hex if i % 2 == 0 else theme.accent_hex)
+            card = _add_card(slide, x, top_y + 0.3, w, 3.4, "#F8FAFC", "#CBD5E1")
             tf = card.text_frame
             tf.word_wrap = True
-            p = tf.paragraphs[0]
-            p.text = f"Step {i+1}\n\n{txt}"
-            p.font.name = theme.body_font
-            p.font.size = Pt(13)
-            p.font.color.rgb = _rgb(theme.text_hex)
+            p0 = tf.paragraphs[0]
+            p0.text = f"0{i+1}"
+            p0.font.name = theme.title_font
+            p0.font.size = Pt(14)
+            p0.font.bold = True
+            p0.font.color.rgb = _rgb(theme.primary_hex)
+            p1 = tf.add_paragraph()
+            p1.text = txt
+            p1.font.name = theme.body_font
+            p1.font.size = Pt(13)
+            p1.font.color.rgb = _rgb(theme.text_hex)
+            p1.space_before = Pt(8)
         return
 
-    if family in ("swot_pestle", "risk_matrix", "bmc_canvas"):
-        # 2x2 Quadrant Grid
-        items = bullets[:4] + [""] * max(0, 4 - len(bullets))
-        coords = [(0.7, 1.45), (6.75, 1.45), (0.7, 4.15), (6.75, 4.15)]
-        for i, (x, y) in enumerate(coords):
-            card = _add_card(slide, x, y, 5.85, 2.45, theme.surface_hex, theme.primary_hex if i < 2 else theme.accent_hex)
-            tf = card.text_frame
-            tf.word_wrap = True
-            p = tf.paragraphs[0]
-            p.text = items[i] or f"Quadrant {i+1}"
-            p.font.name = theme.body_font
-            p.font.size = Pt(14)
-            p.font.color.rgb = _rgb(theme.text_hex)
-        return
-
-    if family == "before_after" or variant in ("split_left", "split_right"):
-        _add_card(slide, 0.7, 1.5, 5.75, 5.0, theme.surface_hex, theme.primary_hex)
-        _add_card(slide, 6.85, 1.5, 5.75, 5.0, theme.surface_hex, theme.accent_hex)
-        mid = max(1, len(bullets) // 2)
-        _render_bullets_box(slide, bullets[:mid], theme, 0.95, 1.75, 5.25, 4.5, font_size=15)
-        _render_bullets_box(slide, bullets[mid:] or ["Key outcome & impact"], theme, 7.1, 1.75, 5.25, 4.5, font_size=15)
-        return
-
-    if variant in ("three_column", "four_card", "kpi_header"):
-        cols = min(max(len(bullets), 2), 4 if variant == "four_card" else 3)
-        card_w = (11.9 - 0.25 * (cols - 1)) / cols
-        for i in range(cols):
-            x = 0.7 + i * (card_w + 0.25)
-            card = _add_card(slide, x, 1.65, card_w, 4.6, theme.surface_hex, theme.primary_hex if i % 2 == 0 else theme.accent_hex)
-            tf = card.text_frame
-            tf.word_wrap = True
-            p = tf.paragraphs[0]
-            p.text = bullets[i] if i < len(bullets) else ""
-            p.font.name = theme.body_font
-            p.font.size = Pt(15)
-            p.font.color.rgb = _rgb(theme.text_hex)
-        return
-
-    # Default clean card + bullets
-    card_h = max(2.2, 6.6 - top_y)
-    _add_card(slide, 0.7, top_y, 11.9, card_h, theme.surface_hex, theme.primary_hex)
-    _render_bullets_box(slide, bullets, theme, 1.0, top_y + 0.25, 11.3, card_h - 0.5, font_size=17)
+    # 5. Default Clean Human-Made Content Slide: borderless bullets directly on white canvas
+    if bullets:
+        _render_bullets_box(slide, bullets, theme, 0.7, top_y + 0.1, 11.9, 6.5 - top_y, font_size=16)
+    elif spec.get("subtitle"):
+        _render_bullets_box(slide, [str(spec["subtitle"])], theme, 0.7, top_y + 0.1, 11.9, 6.5 - top_y, font_size=16)
 
 
 def render_themed_pptx(
@@ -419,8 +381,11 @@ def render_themed_pptx(
 ) -> Dict[str, Any]:
     """Render a full themed, layout-diverse, editable PPTX from a deck specification."""
     settings.OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-    theme_id = deck_spec.get("theme_id", "obsidian_emerald")
-    base_theme = THEME_BY_ID.get(theme_id, THEMES[0])
+    raw_tid = str(deck_spec.get("theme_id") or "mckinsey_navy")
+    theme_id = raw_tid[3:] if raw_tid.startswith("ds_") and raw_tid[3:] in THEME_BY_ID else raw_tid
+    base_theme = THEME_BY_ID.get(theme_id, THEME_BY_ID.get("mckinsey_navy", THEMES[0]))
+    ds_ovr = deck_spec.get("design") or {}
+    is_dark = bool(ds_ovr.get("bg_hex", "").upper() not in ("", "#FFFFFF", "#FAFAFA", "#F8FAFC", "#FAF8F4") and base_theme.is_dark)
 
     # Apply optional user typography/color overrides without mutating global theme
     overrides = deck_spec.get("theme_overrides") or {}
@@ -439,14 +404,14 @@ def render_themed_pptx(
         body_font=overrides.get("body_font", base_theme.body_font),
         cover_style=base_theme.cover_style,
         header_style=base_theme.header_style,
-        is_dark=base_theme.is_dark,
+        is_dark=is_dark,
         formality=base_theme.formality,
         chart_palette=base_theme.chart_palette,
     )
 
     slides = assign_slide_layouts(deck_spec.get("slides", []), content_density=deck_spec.get("density", "medium"))
-    attributions = get_required_attributions()
-    attr_footer = " | ".join(attributions) if attributions else ""
+    # Keep slides 100% clean & human-made: no theme-name or AI attribution footers.
+    attr_footer = ""
 
     prs = Presentation()
     prs.slide_width = Inches(13.333)
