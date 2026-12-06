@@ -54,13 +54,28 @@ Ports (verified consistent): backend **127.0.0.1:8001**, Ollama
 
 ## PowerPoint MCP — honest status
 
-- **Offline `.pptx` engine** (`python_pptx`): fully works — create, inspect,
-  add/update slides, export PDF. No permissions needed.
-- **Live PowerPoint editing** (`powerpoint_mcp` mode): requires
-  **Microsoft PowerPoint.app installed** and a one-time macOS permission grant
-  (Full Disk Access / Automation) for the host process. The installer cannot
-  bypass this — `ppt_mcp_client.check_powerpoint_permissions()` reports status.
-  On machines without PowerPoint.app, decks still generate via python-pptx.
+- **Chat auto-routing**: any chat message that asks to *create* or *edit* a
+  deck is detected centrally and executed by the Presentation Intelligence
+  Engine — no special mode needed. Informational questions about
+  presentations are answered normally.
+- **Native execution path**: new decks are built through the connected
+  PowerPoint MCP (`ppt-mcp` daemon → Microsoft PowerPoint.app). There is
+  **no silent fallback** to python-pptx — if MCP fails, the chat reply
+  reports the exact blocker.
+- **Known limitation (verified on this Mac)**: PowerPoint for Mac 16.x's
+  AppleScript dictionary rejects `make new slide` (errAE -1708), so
+  `ppt_add_slide` fails inside `build_deck` even though PowerPoint.app is
+  found (including `~/Desktop/Microsoft PowerPoint.app`). Deck *content*
+  is fully prepared; execution reports the blocker honestly. A
+  python-pptx fallback exists only when explicitly requested
+  (`render_engine="python_pptx"` via the studio API).
+- **Offline `.pptx` engine** (`python_pptx`): works without PowerPoint —
+  create, inspect, add/update slides, export PDF — but is opt-in only.
+- **Output location**: `~/Documents/VBI/Presentations/YYYY/MM/` (override
+  with the `PRESENTATIONS_DIR` env var).
+- **Permissions**: PowerPoint.app must exist (any of `/Applications`,
+  `~/Applications`, `~/Desktop`) plus one-time macOS Automation consent.
+  `GET /api/pitch/ppt-mcp/status` reports live connection state.
 
 ## Offline / air-gapped
 

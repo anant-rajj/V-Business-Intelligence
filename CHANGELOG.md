@@ -5,6 +5,28 @@ All notable changes to V Business Intelligence.
 ## [Unreleased]
 
 ### Added
+- **Global presentation intent routing** (`presentations/chat_intent.py`):
+  create AND edit deck requests are detected in every chat surface
+  (`/api/ask`, `/api/ask/stream`, `/api/v1/quick-access/run`, all modes)
+  and dispatched to the Presentation Intelligence Engine — no special
+  mode required. Informational questions ("how do PPT charts work",
+  "give me ideas for a PPT") are explicitly NOT routed. Conversation- and
+  attachment-referential requests ("based on our discussion", "using the
+  document I provided") compile real context instead of asking again.
+- **Mandatory PowerPoint MCP execution**: new decks default to
+  `render_engine="powerpoint_mcp"` end-to-end (orchestrator → ppt-mcp
+  daemon → real PowerPoint.app). The silent python-pptx fallback inside
+  `generate_via_powerpoint_mcp` was removed — MCP failures now raise
+  `PowerPointMCPError` and surface as an honest blocker report. Output
+  goes to `~/Documents/VBI/Presentations/YYYY/MM/<slug>_<timestamp>.pptx`
+  (configurable via `PRESENTATIONS_DIR` env). Post-build open prefers the
+  MCP `open_presentation` action, then LaunchServices, with the method
+  reported honestly. `PresentationExecutionResult` schema added.
+- **Existing-deck editing from chat**: "edit slides 3–7", "improve the
+  deck I have open", explicit `.pptx` paths route to Mode-B scoped
+  revision (backup → LLM revise → in-place save, theme preserved).
+- **Duplicate prevention**: per-conversation in-flight guard + 15-minute
+  result cache keyed on the request.
 - **Chat → deck routing** (`presentations/chat_intent.py` + `app/server.py`):
   presentation-creation requests in `/api/ask`, `/api/ask/stream` and
   `/api/v1/quick-access/run` now route to the Presentation Intelligence

@@ -640,7 +640,7 @@ class IntelligenceDeckRequest(BaseModel):
     prompt: str
     template_path: Optional[str] = None       # existing .pptx for Mode B editing
     editing_scope: Optional[str] = None       # e.g. "slides 3-8"
-    render_engine: str = "python_pptx"        # python_pptx | powerpoint_mcp
+    render_engine: str = "powerpoint_mcp"     # powerpoint_mcp | python_pptx (explicit opt-in)
     slide_count: Optional[int] = None
 
 

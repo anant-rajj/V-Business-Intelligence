@@ -2,12 +2,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 import json as _json
 import os
+import hashlib
 import queue
 import re
 import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -42,12 +44,17 @@ from nec.workflow import (
     update_and_approve_stage,
 )
 from presentations.chat_intent import (
+    build_deck_failure,
     build_deck_summary,
+    build_edit_summary,
     clarification_question,
     deck_payload,
     detect_slide_count,
+    extract_pptx_path,
     extract_topic,
+    is_deck_edit_request,
     is_presentation_request,
+    references_context,
 )
 from presentations.generator import create_docx, create_pptx, export_to_pdf
 from research.engine import run_deep_research
@@ -872,68 +879,180 @@ def _save_chat_turn(conv_id: str, user_msg: str, reply: str, model: str) -> None
     db.save_message(conv_id, user_msg[:60], model, "assistant", reply)
 
 
-def _maybe_handle_deck_request(
-    req: ChatRequest, conv_id: str, progress_cb=None
-) -> Optional[Dict[str, Any]]:
-    """Route deck-creation chat messages to the intelligence engine.
+_DECK_RUNNING: set = set()
+_DECK_CACHE: Dict[str, Dict[str, Any]] = {}
+_DECK_CACHE_TTL = 900  # seconds — identical repeat requests reuse the result
 
-    Returns a chat-shaped response dict when the message is a presentation
-    request (or a bare-topic answer to our clarifying question), else None.
-    """
-    msg = (req.message or "").strip()
-    if not msg:
-        return None
-    deck_intent = is_presentation_request(msg)
-    pending_n = None if deck_intent else _pending_deck_count(_budgeted_history(conv_id))
-    if not deck_intent and pending_n is None:
-        return None
 
-    if deck_intent:
-        topic = extract_topic(msg)
-        slide_count = detect_slide_count(msg)
-        if topic is None:
-            # Subject missing — ask exactly one question, never invent a topic.
-            reply = clarification_question(slide_count)
-            _save_chat_turn(conv_id, msg, reply, "presentation-router")
-            return {
-                "conversation_id": conv_id,
-                "backend": "local",
-                "model": "presentation-router",
-                "reply": reply,
-                "citations": [],
-                "tokens_per_sec": 0.0,
-                "presentation": None,
-            }
-        prompt = msg
-    else:
-        # Bare-topic follow-up answering our clarifying question.
-        prompt = f"Create a {pending_n}-slide presentation about: {msg}"
-        slide_count = pending_n
+def _is_deck_routed(msg: str, conv_id: str) -> bool:
+    """Cheap pre-check mirroring _maybe_handle_deck_request's routing decision."""
+    if is_presentation_request(msg) or is_deck_edit_request(msg):
+        return True
+    return _pending_deck_count(_budgeted_history(conv_id)) is not None
 
-    from presentations.intelligence.orchestrator import run_intelligence_engine
-    try:
-        result = run_intelligence_engine(prompt, slide_count=slide_count, progress_cb=progress_cb)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Presentation engine failed: {exc}")
 
-    if result.get("needs_clarification"):
-        reply = str(result.get("question") or clarification_question(slide_count))
-        payload = None
-    else:
-        opened = _open_generated_file(result.get("filepath"))
-        reply = build_deck_summary(result, opened)
-        payload = deck_payload(result, opened)
+def _latest_deck_file() -> Optional[Path]:
+    candidates = []
+    for base in (Path(settings.PRESENTATIONS_DIR), settings.OUTPUTS_DIR):
+        if base.exists():
+            candidates.extend(base.glob("**/*.pptx"))
+    return max(candidates, key=lambda p: p.stat().st_mtime) if candidates else None
 
-    _save_chat_turn(conv_id, msg, reply, "presentation-engine")
+
+def _deck_chat_reply(conv_id: str, msg: str, reply: str, payload: Any, model: str) -> Dict[str, Any]:
+    _save_chat_turn(conv_id, msg, reply, model)
     return {
         "conversation_id": conv_id,
         "backend": "local",
-        "model": "presentation-engine",
+        "model": model,
         "reply": reply,
         "citations": [],
         "tokens_per_sec": 0.0,
         "presentation": payload,
     }
+
+
+def _conversation_context(conv_id: str, limit_chars: int = 6000) -> str:
+    """Recent conversation turns as deck-source material."""
+    parts = []
+    for h in _budgeted_history(conv_id)[-8:]:
+        role = "User" if h.get("role") == "user" else "Assistant"
+        parts.append(f"{role}: {h.get('content', '')}")
+    text = "\n".join(parts)
+    return text[-limit_chars:]
+
+
+def _maybe_handle_deck_request(
+    req: ChatRequest, conv_id: str, progress_cb=None
+) -> Optional[Dict[str, Any]]:
+    """Central presentation router for ALL chat surfaces.
+
+    CREATE intents -> Presentation Intelligence Engine (PowerPoint MCP).
+    EDIT intents   -> Mode-B revision of the referenced/latest deck.
+    Follow-ups     -> bare-topic answers to our clarifying question.
+    Returns a chat-shaped response dict, or None for normal chat.
+    """
+    msg = (req.message or "").strip()
+    if not msg:
+        return None
+    history = _budgeted_history(conv_id)
+    create_intent = is_presentation_request(msg)
+    edit_intent = (not create_intent) and is_deck_edit_request(msg)
+    pending_n = None if (create_intent or edit_intent) else _pending_deck_count(history)
+    if not (create_intent or edit_intent or pending_n is not None):
+        return None
+
+    # ------------------------------------------------ duplicate prevention
+    dedup_src = msg if (create_intent or pending_n is not None) else f"edit:{msg}"
+    dedup_key = hashlib.sha1(f"{conv_id}|{dedup_src}".encode()).hexdigest()[:16]
+    if conv_id in _DECK_RUNNING:
+        return _deck_chat_reply(
+            conv_id, msg,
+            "A presentation is already being built for this conversation — "
+            "I'll post the result here when it finishes.",
+            None, "presentation-router",
+        )
+    cached = _DECK_CACHE.get(conv_id)
+    if cached and cached.get("key") == dedup_key and time.time() - cached.get("ts", 0) < _DECK_CACHE_TTL:
+        return _deck_chat_reply(conv_id, msg, cached["reply"], cached.get("payload"), "presentation-router")
+
+    _DECK_RUNNING.add(conv_id)
+    try:
+        if edit_intent:
+            reply, payload = _run_deck_edit(req, conv_id, msg, progress_cb)
+        else:
+            reply, payload = _run_deck_create(req, conv_id, msg, pending_n, progress_cb)
+    finally:
+        _DECK_RUNNING.discard(conv_id)
+
+    _DECK_CACHE[conv_id] = {"key": dedup_key, "reply": reply, "payload": payload, "ts": time.time()}
+    return _deck_chat_reply(conv_id, msg, reply, payload, "presentation-engine")
+
+
+def _run_deck_create(req, conv_id, msg, pending_n, progress_cb):
+    """Resolve topic/context, then execute the intelligence engine."""
+    topic = extract_topic(msg)
+    ctx_ref = references_context(msg) or pending_n is not None
+    slide_count = detect_slide_count(msg) or pending_n
+
+    if topic is None and not ctx_ref:
+        reply = clarification_question(slide_count)
+        return reply, None
+
+    if ctx_ref:
+        # "based on our discussion" / "using the attached document" — use real
+        # conversation history + attachment text as the source material.
+        n = slide_count or 7
+        context = _conversation_context(conv_id)
+        att_text, _ = _attachment_payload(req)
+        if att_text:
+            context = (context + "\n\nAttached material:\n" + att_text[:6000]).strip()
+        if not context:
+            # Referential request with no actual material — ask, don't invent.
+            return clarification_question(slide_count), None
+        prompt = (
+            f"Create a {n}-slide presentation based on the following "
+            f"conversation and materials:\n\n{context or '(no prior context found)'}\n\n"
+            f"User request: {msg}"
+        )
+    else:
+        prompt = msg
+        att_text, _ = _attachment_payload(req)
+        if att_text:
+            prompt += f"\n\nAttached material:\n{att_text[:6000]}"
+
+    from presentations.intelligence.orchestrator import run_intelligence_engine
+    try:
+        result = run_intelligence_engine(
+            prompt, slide_count=slide_count, render_engine="powerpoint_mcp",
+            progress_cb=progress_cb,
+        )
+    except ValueError as exc:
+        return str(exc), None
+    except Exception as exc:
+        return build_deck_failure(str(exc)), None
+
+    if result.get("needs_clarification"):
+        return str(result.get("question") or clarification_question(slide_count)), None
+
+    ex = result.get("execution") or {}
+    if result.get("success") is False or result.get("needs_powerpoint_mcp") or not result.get("filepath"):
+        reason = result.get("error") or "; ".join(ex.get("errors") or []) or "unknown execution failure"
+        return build_deck_failure(reason), deck_payload(result, False)
+
+    opened = bool(ex.get("opened_in_powerpoint"))
+    if not opened:
+        opened = _open_generated_file(result.get("filepath"))
+    reply = build_deck_summary(result, opened)
+    return reply, deck_payload(result, opened)
+
+
+def _run_deck_edit(req, conv_id, msg, progress_cb):
+    """Mode-B edit of an existing deck — explicit path, else latest deck."""
+    deck = extract_pptx_path(msg)
+    if deck:
+        p = Path(deck).expanduser()
+        if not p.exists():
+            return (f"I couldn't find the presentation file at `{deck}`. "
+                    "Give me the correct path or open the deck and try again."), None
+    else:
+        p = _latest_deck_file()
+        if p is None:
+            return ("I don't see an existing presentation to edit. Create one "
+                    "first, or give me the .pptx path (e.g. 'edit slides 3-5 "
+                    "in ~/Documents/VBI/Presentations/.../deck.pptx')."), None
+
+    from presentations.intelligence.orchestrator import run_intelligence_engine
+    try:
+        result = run_intelligence_engine(
+            msg, template_path=str(p), render_engine="powerpoint_mcp",
+            progress_cb=progress_cb,
+        )
+    except Exception as exc:
+        return build_deck_failure(str(exc)), None
+
+    opened = _open_generated_file(result.get("filepath") or (result.get("engine_result") or {}).get("filepath"))
+    return build_edit_summary(result), deck_payload(result, opened)
 
 
 # --- Ask V (Chat + Local RAG) ---
@@ -1038,9 +1157,7 @@ def ask_v_stream(req: ChatRequest) -> StreamingResponse:
     # finished summary as a single token payload.
     _sconv = req.conversation_id or str(uuid.uuid4())
     _smsg = (req.message or "").strip()
-    _deck_intent = is_presentation_request(_smsg)
-    _pending_n = None if _deck_intent else _pending_deck_count(_budgeted_history(_sconv))
-    if _deck_intent or _pending_n is not None:
+    if _is_deck_routed(_smsg, _sconv):
         _q: "queue.Queue[tuple]" = queue.Queue()
         _box: Dict[str, Any] = {}
 
@@ -1281,8 +1398,8 @@ def quick_access_run(req: QuickAccessRequest) -> Dict[str, Any]:
     if not prompt:
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
     mode = req.mode if req.mode in {"chat", "coach", "council", "agent"} else "chat"
-    # A deck request is a deliverable, not a debate — route it to the engine.
-    if mode == "council" and is_presentation_request(prompt):
+    # Deck requests are deliverables, not debates — route them to the engine.
+    if mode == "council" and (is_presentation_request(prompt) or is_deck_edit_request(prompt)):
         mode = "chat"
     started = datetime.now().astimezone()
     try:

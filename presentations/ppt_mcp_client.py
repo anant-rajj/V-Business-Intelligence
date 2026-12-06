@@ -6,6 +6,7 @@ import select
 import subprocess
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
@@ -272,17 +273,25 @@ def probe_ppt_mcp_status() -> Dict[str, Any]:
     }
 
 
+def _deck_output_dir() -> Path:
+    """~/Documents/VBI/Presentations/YYYY/MM — configurable via PRESENTATIONS_DIR env."""
+    now = datetime.now()
+    d = Path(settings.PRESENTATIONS_DIR) / f"{now.year}" / f"{now.month:02d}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def _resolve_output_pptx(filename: Optional[str]) -> Path:
-    settings.OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     if not filename:
-        return (settings.OUTPUTS_DIR / f"ppt_mcp_deck_{uuid.uuid4().hex[:6]}.pptx").resolve()
+        return (_deck_output_dir() / f"vbi-presentation_{datetime.now():%Y%m%d_%H%M%S}.pptx").resolve()
     raw = Path(filename)
     if raw.is_absolute():
         target = raw
     elif str(raw).startswith("outputs/"):
         target = settings.BASE_DIR / raw
     else:
-        target = settings.OUTPUTS_DIR / raw
+        # Bare filename or relative path -> canonical deck output directory.
+        target = _deck_output_dir() / raw.name
     if target.suffix.lower() != ".pptx":
         target = target.with_suffix(".pptx")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -296,7 +305,8 @@ def _make_download_url(filepath: Path) -> str:
 def open_in_powerpoint(filepath: str) -> Dict[str, Any]:
     """Open an existing PPTX inside the installed Microsoft PowerPoint desktop app."""
     target = Path(filepath).resolve()
-    if not target.is_relative_to(settings.OUTPUTS_DIR.resolve()) or not target.is_file():
+    allowed = (settings.OUTPUTS_DIR.resolve(), Path(settings.PRESENTATIONS_DIR).resolve())
+    if not any(target.is_relative_to(a) for a in allowed) or not target.is_file():
         raise FileNotFoundError(f"PPTX file not found: {filepath}")
     pp_app = find_powerpoint_app()
     if not pp_app:
@@ -341,48 +351,29 @@ def generate_via_powerpoint_mcp(
     except Exception as exc:
         res = {"ok": False, "error": str(exc)}
     if not res.get("ok"):
-        # PowerPoint for Mac's AppleScript dictionary cannot `make` slides or
-        # presentations (errAE -1708 on PowerPoint 16.x). Fall back to building
-        # the full designed deck with python-pptx, then open it inside the real
-        # PowerPoint.app so the user edits it there.
-        fb = render_themed_pptx(_adapt_spec_for_python_pptx(deck_spec), filename=filename)
-        pptx_p = Path(fb["filepath"]).resolve()
-        if not pptx_p.exists() or pptx_p.stat().st_size == 0:
-            raise PowerPointMCPError(
-                f"PowerPoint MCP execution failed: {res.get('error', 'unknown error')}"
-            )
-        opened = False
-        try:
-            open_in_powerpoint(str(pptx_p))
-            opened = True
-        except Exception:
-            pass
-        pdf = export_to_pdf(pptx_p)
-        pdf_p = Path(pdf["filepath"]).resolve()
-        db.register_generated_file(
-            file_id=str(uuid.uuid4()),
-            title=deck_spec.get("title", pptx_p.stem),
-            file_type="pptx",
-            module="powerpoint_mcp_fallback",
-            filepath=str(pptx_p),
-            size_bytes=pptx_p.stat().st_size,
-            validated=True,
+        # Spec: no silent substitute engine. Report the MCP failure honestly.
+        raise PowerPointMCPError(
+            f"PowerPoint MCP build_deck failed: {res.get('error', 'unknown error')}"
         )
-        pdf_ready = pdf_p.exists() and pdf_p.stat().st_size > 0
-        return {
-            "engine": "python_pptx_opened_in_powerpoint",
-            "mcp_note": f"Live in-app build unavailable on this PowerPoint version ({res.get('error', '')[:120]}). Deck generated offline and opened in Microsoft PowerPoint.",
-            "opened_in_powerpoint": opened,
-            "filepath": str(pptx_p),
-            "download_url": _make_download_url(pptx_p),
-            "size_bytes": pptx_p.stat().st_size,
-            "pdf_filepath": str(pdf_p) if pdf_ready else None,
-            "pdf_download_url": _make_download_url(pdf_p) if pdf_ready else None,
-            "slide_count": len(deck_spec.get("slides", [])),
-        }
 
     if not out_pptx.exists() or out_pptx.stat().st_size == 0:
         raise PowerPointMCPError(f"PowerPoint reported save success, but PPTX file is missing or empty: {out_pptx}")
+
+    # Open the saved deck through PowerPoint MCP; fall back to LaunchServices
+    # only for the OPEN step (creation itself was 100% MCP) and report which.
+    opened = False
+    open_method = "none"
+    try:
+        ppt_mcp_manager.send_command(
+            {"action": "open_presentation", "file_path": str(out_pptx)}, timeout=30.0
+        )
+        opened, open_method = True, "mcp"
+    except Exception:
+        try:
+            open_in_powerpoint(str(out_pptx))
+            opened, open_method = True, "launchservices"
+        except Exception:
+            pass
 
     db.register_generated_file(
         file_id=str(uuid.uuid4()),
@@ -413,6 +404,10 @@ def generate_via_powerpoint_mcp(
         "pdf_filepath": str(out_pdf) if pdf_ready else None,
         "pdf_download_url": _make_download_url(out_pdf) if pdf_ready else None,
         "slide_count": len(deck_spec.get("slides", [])),
+        "mcp_connected": True,
+        "save_confirmed": True,
+        "opened_in_powerpoint": opened,
+        "open_method": open_method,
         "mcp_verification": res,
     }
 

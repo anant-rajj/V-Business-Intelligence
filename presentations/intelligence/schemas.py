@@ -38,7 +38,7 @@ class PresentationRequest(BaseModel):
     exact_slide_briefs: List[SlideBrief] = Field(default_factory=list)
     template_path: Optional[str] = None          # existing .pptx to edit
     editing_scope: Optional[str] = None           # e.g. "slides 3-8"
-    render_engine: str = "python_pptx"            # python_pptx | powerpoint_mcp
+    render_engine: str = "powerpoint_mcp"         # powerpoint_mcp | python_pptx (explicit opt-in only)
     research_required: bool = True
     output_format: str = "pptx"
 
@@ -81,6 +81,25 @@ class SlidePlan(BaseModel):
     needs_chart: bool = False
     needs_table: bool = False
     chart_rationale: str = ""
+
+
+class PresentationExecutionResult(BaseModel):
+    """Structured result of actual deck execution — populated only from real
+    engine/MCP return values, never fabricated."""
+
+    success: bool
+    presentation_id: Optional[str] = None
+    presentation_title: str = ""
+    slide_count: int = 0
+    saved_path: Optional[str] = None
+    save_confirmed: bool = False
+    opened_in_powerpoint: bool = False
+    open_method: str = "none"          # mcp | launchservices | os_open | none
+    mcp_connected: bool = False
+    charts_created: int = 0
+    tables_created: int = 0
+    sources_verified: int = 0
+    errors: List[str] = Field(default_factory=list)
 
 
 class IntelligenceReport(BaseModel):
