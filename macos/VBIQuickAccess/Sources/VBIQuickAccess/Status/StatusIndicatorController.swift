@@ -6,6 +6,7 @@ import QuartzCore
 final class StatusIndicatorController {
     private(set) var statusItem: NSStatusItem?
     private var pulseAnimation: CABasicAnimation?
+    private var batteryTimer: Timer?
     private weak var stateManager: QuickAccessStateManager?
     private var cancellables = Set<AnyCancellable>()
 
@@ -13,6 +14,10 @@ final class StatusIndicatorController {
         self.stateManager = stateManager
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         update(for: .idle)
+
+        batteryTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshBatteryTooltip() }
+        }
 
         stateManager.$state
             .receive(on: RunLoop.main)
@@ -33,7 +38,7 @@ final class StatusIndicatorController {
         case .error: color = NSColor(calibratedRed: 0.85, green: 0.47, blue: 0.10, alpha: 1)
         }
         button.image = Self.dotImage(color: color)
-        button.toolTip = "Charge your Mac"
+        button.toolTip = BatteryMonitor.tooltip(for: BatteryMonitor.snapshot())
 
         switch state {
         case .thinking, .saving:
@@ -41,6 +46,10 @@ final class StatusIndicatorController {
         default:
             stopPulse(on: button)
         }
+    }
+
+    private func refreshBatteryTooltip() {
+        statusItem?.button?.toolTip = BatteryMonitor.tooltip(for: BatteryMonitor.snapshot())
     }
 
     static func label(for state: QuickAccessState) -> String {

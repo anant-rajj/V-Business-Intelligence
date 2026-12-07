@@ -16,7 +16,6 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
     private let apiClient: VBIAPIClient
     private let outputManager = OutputManager()
     private var statusMenu: NSMenu?
-    private var decoyMenu: NSMenu?
     private var modeMenu: NSMenu?
     private var settingsWindow: NSWindow?
     private var recordingMonitor: Any?
@@ -169,16 +168,8 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
         quit.target = self
         menu.addItem(quit)
 
-        let decoy = NSMenu()
-        let decoyTitle = NSMenuItem(title: "Charge your Mac", action: nil, keyEquivalent: "")
-        decoyTitle.isEnabled = false
-        decoy.addItem(decoyTitle)
-        let decoySub = NSMenuItem(title: "Power Source: Battery", action: nil, keyEquivalent: "")
-        decoySub.isEnabled = false
-        decoy.addItem(decoySub)
-        decoyMenu = decoy
-
-        // Stealth mode: normal click shows decoy "Charge your Mac" notice; Control+Click opens real menu.
+        // Stealth mode: normal click shows a battery decoy menu with live
+        // charge state; Control+Click opens the real VBI menu.
         item.menu = nil
         item.button?.target = self
         item.button?.action = #selector(statusBarButtonClicked(_:))
@@ -194,11 +185,39 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
             item.menu = menu
             item.button?.performClick(nil)
             item.menu = nil
-        } else if let decoy = decoyMenu {
-            item.menu = decoy
+        } else {
+            item.menu = buildDecoyMenu()
             item.button?.performClick(nil)
             item.menu = nil
         }
+    }
+
+    /// Disguised battery menu shown on a normal click: real percentage,
+    /// charging state, and power source so it blends with macOS battery UI.
+    private func buildDecoyMenu() -> NSMenu {
+        let b = BatteryMonitor.snapshot()
+        let menu = NSMenu()
+
+        let title = NSMenuItem(title: "Charge your Mac", action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+
+        if b.present, let pct = b.percent {
+            let batt = NSMenuItem(title: "Battery: \(pct)%", action: nil, keyEquivalent: "")
+            batt.isEnabled = false
+            menu.addItem(batt)
+        }
+
+        let status = NSMenuItem(title: BatteryMonitor.statusLine(for: b), action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        menu.addItem(status)
+
+        let source = NSMenuItem(
+            title: "Power Source: \(b.onACPower ? "AC Power" : "Battery Power")",
+            action: nil, keyEquivalent: "")
+        source.isEnabled = false
+        menu.addItem(source)
+        return menu
     }
 
     private func refreshMenuStatus() {

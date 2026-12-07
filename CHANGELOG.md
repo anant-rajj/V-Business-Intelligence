@@ -2,9 +2,16 @@
 
 All notable changes to V Business Intelligence.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-06
 
 ### Added
+- **Live battery decoy in Quick Access menu bar** (`macos/VBIQuickAccess`):
+  the stealth "Charge your Mac" menu shown on a normal click now reports
+  real battery state via IOKit (`BatteryMonitor.swift`) — current
+  percentage, `Charging` / `Charged` / `On AC power` / `Not charging —
+  plug in charger` status, and `AC Power` vs `Battery Power` source.
+  The status-bar tooltip also shows live battery info, refreshed every
+  30s. Control+Click still opens the real VBI menu.
 - **Global presentation intent routing** (`presentations/chat_intent.py`):
   create AND edit deck requests are detected in every chat surface
   (`/api/ask`, `/api/ask/stream`, `/api/v1/quick-access/run`, all modes)
