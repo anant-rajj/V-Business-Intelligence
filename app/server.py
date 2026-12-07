@@ -603,9 +603,17 @@ AGENT_SYSTEM = (
     "   args: {\"formula\": \"<formula_id or natural description>\", \"params\": {\"<param>\": <number>, ...}}\n"
     "   Example: {\"tool\": \"calc\", \"arguments\": {\"formula\": \"ltv_cac\", \"params\": {\"arpu\": 500, \"gross_margin_pct\": 70, \"monthly_churn_pct\": 5, \"cac\": 3000}}}\n"
     "   If unsure of param names, first call {\"tool\": \"list_formulas\", \"arguments\": {}}.\n"
-    "2. vault_search — search the local Knowledge Vault (business playbooks, NEC guides, user documents).\n"
+    "2. vault_search — search the local Knowledge Vault (business playbooks, PDFs, NEC guides, skills, council distillations).\n"
     "   args: {\"query\": \"<search query>\", \"top_k\": 4}\n"
-    "3. list_formulas — list all registered calculator formulas and their parameters.\n\n"
+    "3. list_formulas — list all registered calculator formulas and their parameters.\n"
+    "4. read_skill — read a VBI skill's instructions from skills/<skill_name>/SKILL.md (e.g. 'pitch-deck-editorial', 'nec-iitb-prep', 'financial-projections', 'startup-validation').\n"
+    "   args: {\"skill_name\": \"<folder_name>\"}\n"
+    "5. make_presentation — build a full editable PowerPoint (.pptx + .pdf) with Strategic Thinking, tables, funnels, and charts.\n"
+    "   args: {\"prompt\": \"<topic and visual instructions>\", \"slide_count\": 7}\n"
+    "6. mcp_list — list available tools on a local MCP server (e.g. 'powerpoint-mcp').\n"
+    "   args: {\"server_name\": \"powerpoint-mcp\"}\n"
+    "7. mcp_call — invoke a tool on a local MCP server (e.g. 'powerpoint-mcp' -> 'pptx_create_deck', 'pptx_add_slide', 'pptx_inspect_deck').\n"
+    "   args: {\"server_name\": \"powerpoint-mcp\", \"tool_name\": \"<tool>\", \"arguments\": {...}}\n\n"
     "PROTOCOL: Reply with EXACTLY ONE JSON object and nothing else:\n"
     "- To call a tool: {\"tool\": \"<name>\", \"arguments\": {...}}\n"
     "- To finish: {\"answer\": \"<your final markdown answer>\"}\n"
@@ -633,6 +641,36 @@ def _agent_execute_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 {"filename": h["filename"], "page": h["page_number"], "text": h["text"][:700]}
                 for h in hits
             ]}
+        if name == "read_skill":
+            sname = str(args.get("skill_name", "")).strip().strip("/")
+            sp = settings.BASE_DIR / "skills" / sname / "SKILL.md"
+            if not sp.exists():
+                avail = [p.parent.name for p in (settings.BASE_DIR / "skills").glob("*/SKILL.md")]
+                return {"error": f"Skill '{sname}' not found", "available": avail}
+            return {"skill": sname, "content": sp.read_text(encoding="utf-8", errors="ignore")[:3500]}
+        if name == "make_presentation":
+            from presentations.intelligence.orchestrator import run_intelligence_engine
+            res = run_intelligence_engine(
+                str(args.get("prompt", "")),
+                slide_count=args.get("slide_count"),
+                render_engine="python_pptx",
+            )
+            return {
+                "success": res.get("success", True),
+                "filepath": res.get("filepath"),
+                "pdf_filepath": res.get("pdf_filepath"),
+                "title": res.get("title"),
+                "slide_count": res.get("slide_count"),
+                "charts_created": (res.get("chart_audit") or {}).get("charts_kept", 0),
+            }
+        if name == "mcp_list":
+            return list_mcp_tools(str(args.get("server_name", "powerpoint-mcp")))
+        if name == "mcp_call":
+            return call_mcp_tool(
+                str(args.get("server_name", "powerpoint-mcp")),
+                str(args.get("tool_name", "")),
+                args.get("arguments") or {},
+            )
         return {"error": f"unknown tool '{name}'"}
     except Exception as exc:
         return {"error": str(exc)}
