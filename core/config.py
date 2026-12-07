@@ -8,7 +8,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 class Settings(BaseSettings):
     APP_NAME: str = "V Business Intelligence"
-    APP_VERSION: str = "1.0.0"
+    APP_VERSION: str = "1.1.0"
 
     # Paths
     BASE_DIR: Path = BASE_DIR
