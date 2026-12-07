@@ -36,6 +36,35 @@ final class HiddenPromptTextView: NSTextView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() {
+            switch chars {
+            case "v":
+                pasteAsPlainText(nil)
+                return true
+            case "c":
+                copy(nil)
+                return true
+            case "x":
+                cut(nil)
+                return true
+            case "a":
+                selectAll(nil)
+                return true
+            case "z":
+                undoManager?.undo()
+                return true
+            default:
+                break
+            }
+        } else if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "z" {
+            undoManager?.redo()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
         FileHandle.standardError.write("qa-input: keyDown keyCode=\(event.keyCode)\n".data(using: .utf8)!)
         switch event.keyCode {
