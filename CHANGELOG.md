@@ -10,6 +10,8 @@ All notable changes to V Business Intelligence.
   real battery state via IOKit (`BatteryMonitor.swift`) — current
   percentage, `Charging` / `Charged` / `On AC power` / `Not charging —
   plug in charger` status, and `AC Power` vs `Battery Power` source.
+  The "Charge your Mac" header only appears while running on battery;
+  on AC it stays a neutral "Battery" like the real macOS menu.
   The status-bar tooltip also shows live battery info, refreshed every
   30s. Control+Click still opens the real VBI menu.
 - **Global presentation intent routing** (`presentations/chat_intent.py`):

@@ -284,6 +284,21 @@
           <div id="studioDeckOutput" class="card mt-20 hidden"></div>
 
           <div class="card mt-20">
+            <h3>AI Visual Studio — Local MLX Image Generator (Z-Image-Turbo 4-bit)</h3>
+            <p class="muted" style="font-size:12.5px;">Generates offline slide photography, hero visuals, and editorial illustrations on Apple Silicon MLX (zero cloud APIs).</p>
+            <label>Visual Prompt</label>
+            <textarea id="studioImgPrompt" rows="2" placeholder="Minimalist editorial photo of an Indian EV battery swapping hub at dusk, warm architectural lighting, no text"></textarea>
+            <div class="form-grid mt-12">
+              <div><label>Width</label><input id="studioImgWidth" type="number" value="768" step="64" /></div>
+              <div><label>Height</label><input id="studioImgHeight" type="number" value="512" step="64" /></div>
+            </div>
+            <div class="row-actions">
+              <button class="btn-primary" onclick="studioGenerateImage()">Generate Image (Offline MLX)</button>
+            </div>
+          </div>
+          <div id="studioImgOutput" class="card mt-20 hidden"></div>
+
+          <div class="card mt-20">
             <h3>Reality Finance — 4-Scenario Stress Model</h3>
             <p class="muted" style="font-size:12.5px;">Deterministic 36-month model: worst/base/best scenarios, sensitivity analysis, assumption register.</p>
             <div class="form-grid-4">

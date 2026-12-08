@@ -73,12 +73,13 @@ def _think_strategic_contract(
         else "No external Knowledge Vault excerpts; mark any illustrative figures clearly."
     )
     sys_prompt = (
-        "You are a senior strategy partner preparing a presentation brief before any slides are written. "
-        "Think deeply and concisely in structured markdown (NO JSON). Produce exactly these 4 sections:\n"
-        "## THESIS\nOne crisp sentence stating the core claim and causal mechanism.\n"
-        "## MECE ARGUMENT PILLARS\n3-5 mutually exclusive pillars; for each, state the claim and the specific metric/evidence that proves it.\n"
-        "## QUANTITATIVE & VISUAL PLAN\nWhich slides need a table, chart (column/line/bar/pie/waterfall), or conversion funnel, and what exact dimensions they compare.\n"
-        "## OBJECTIONS & REBUTTALS\n3 likely investor/jury objections and the concrete rebuttal each slide must address."
+        "You are a senior strategy partner and visual storyteller preparing a presentation brief before any slides are written. "
+        "Think deeply, analytically, and concretely in structured markdown (NO JSON). Produce exactly these 5 sections:\n"
+        "## THESIS & CAUSAL MECHANISM\n2-3 crisp sentences stating the core claim, causal mechanism, and why now.\n"
+        "## MECE ARGUMENT PILLARS\n3-5 mutually exclusive pillars; for each, state the claim, specific unit-economic/market metric, and operational mechanism.\n"
+        "## QUANTITATIVE & VISUAL PLAN\nWhich slides need a table, chart (column/line/bar/pie/waterfall), or conversion funnel, and what exact dimensions/numbers they compare.\n"
+        "## VISUAL & IMAGE ART DIRECTION\nIdentify 2-3 high-impact slides (e.g. cover, problem context, product/experience) that benefit from bespoke editorial photography or concept illustration (describe the visual vibe, lighting, and subject with NO text in image).\n"
+        "## OBJECTIONS, RISKS & KILL-CRITERIA\n3 likely investor/jury objections, the concrete rebuttal each slide must address, and a clear go/no-go verdict."
     )
     user_p = (
         f"Request: {prompt}\n"
@@ -91,7 +92,7 @@ def _think_strategic_contract(
             model=model,
             system=sys_prompt,
             temperature=0.25,
-            max_tokens=360,
+            max_tokens=1200,
             think=False,
         )
         return str(res.get("response") or "").strip()
@@ -227,6 +228,46 @@ def run_intelligence_engine(
         ledger.audit_slide_numbers(int(s.get("slide_index", 0)), text_blob, vault_sources)
     ledger_summary = ledger.summary()
 
+    # Optional local AI image generation (cover + up to 2 key visual slides)
+    cover_image_path: Optional[str] = None
+    images_created = 0
+    try:
+        from presentations.image_gen import generate_images_batch, is_image_generator_available
+        if is_image_generator_available():
+            img_jobs: List[Dict[str, Any]] = []
+            s1_prompt = (slides[0].get("image_prompt") if slides else None) or (
+                f"Minimalist editorial photography for {brief['title']}, {brief['category_label']}, "
+                f"modern architectural lighting, clean composition, no text, no letters"
+            )
+            img_jobs.append({"slide_index": 1, "prompt": s1_prompt, "width": 768, "height": 576, "steps": 8})
+            for s in slides[1:]:
+                if len(img_jobs) >= 3:
+                    break
+                if s.get("image_prompt") and not s.get("chart") and not s.get("table"):
+                    img_jobs.append({
+                        "slide_index": int(s["slide_index"]),
+                        "prompt": f"{s['image_prompt']}, clean editorial style, no text, no watermarks",
+                        "width": 768,
+                        "height": 512,
+                        "steps": 8,
+                    })
+            if img_jobs:
+                _emit(progress_cb, f"Generating {len(img_jobs)} bespoke slide visual(s) (MLX)...", 85)
+                img_res = generate_images_batch(img_jobs)
+                if img_res.get("ok"):
+                    by_sidx = {int(s["slide_index"]): s for s in slides}
+                    for r in img_res.get("results") or []:
+                        if not r.get("ok") or not r.get("output"):
+                            continue
+                        sidx = int(r.get("slide_index") or 0)
+                        if sidx == 1:
+                            cover_image_path = r["output"]
+                        if sidx in by_sidx:
+                            by_sidx[sidx]["image_path"] = r["output"]
+                        images_created += 1
+    except Exception:
+        pass
+
     # ------------------------------------------------ render
     _emit(progress_cb, "Building .pptx presentation...", 88)
     slug = _slugify(brief["title"])
@@ -242,6 +283,7 @@ def run_intelligence_engine(
         "subtitle": brief["subtitle"],
         "theme_id": design["theme_id"],
         "design": design,
+        "cover_image_path": cover_image_path,
         "slides": slides,
         "knowledge_vault_sources": vault_hits,
         "quality_control": qc,
@@ -306,6 +348,7 @@ def run_intelligence_engine(
         slides_created=len(slides),
         charts_created=chart_audit["charts_kept"],
         tables_created=sum(1 for s in slides if s.get("table")),
+        images_created=images_created,
         claims_total=ledger_summary["total"],
         claims_verified=ledger_summary["verified"],
         claims_unverified=ledger_summary["unverified"],

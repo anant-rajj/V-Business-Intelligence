@@ -75,6 +75,31 @@ TOOL_AND_PPT_EXAMPLES: list[tuple[str, str]] = [
             "arguments": {"query": "IIT Bombay NEC Advanced Track judging criteria scoring", "top_k": 4},
         }),
     ),
+    (
+        "Generate a minimalist editorial hero image for an Indian EV battery swapping pitch deck cover.",
+        json.dumps({
+            "tool": "generate_image",
+            "arguments": {
+                "prompt": "Minimalist editorial photograph of an Indian electric scooter battery swapping station at dusk, warm architectural lighting, clean composition, no text",
+                "width": 768,
+                "height": 576,
+            },
+        }),
+    ),
+    (
+        "Read the powerpoint-visual-mastery skill before designing a high-impact investor presentation.",
+        json.dumps({
+            "tool": "read_skill",
+            "arguments": {"skill_name": "powerpoint-visual-mastery"},
+        }),
+    ),
+    (
+        "Read the visual-image-generation skill to check VBI's offline MLX image rules and prompt format.",
+        json.dumps({
+            "tool": "read_skill",
+            "arguments": {"skill_name": "visual-image-generation"},
+        }),
+    ),
 ]
 
 

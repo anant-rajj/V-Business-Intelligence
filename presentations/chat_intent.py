@@ -24,7 +24,7 @@ _WORD_NUM = {
 _NUM_WORD = "|".join(_WORD_NUM)
 
 _PRES_NOUN = re.compile(
-    r"\b(?:powerpoint|pptx?|slide\s?deck|deck|presentation|slides?)\b", re.I
+    r"\b(?:power\s?point|powr?point|powerpint|pptx?|pprt|slide\s?deck|deck|presenta[a-z]{0,4}|slides?)\b", re.I
 )
 _STRONG_CREATE = re.compile(
     r"\b(?:make|create|build|generate|prepare|produce|draft|write|develop|"
@@ -78,7 +78,7 @@ _STRIP_PATTERNS = [
     re.compile(r"\b(?:give|help)\s+(?:me\s+)?(?:with\s+)?(?:a|an|the)?\s*", re.I),
     re.compile(r"\b\d{1,2}\s*[- ]?\s*slides?\b", re.I),
     re.compile(rf"\bslides?\s*(?:count|number)?\s*(?:of|=|:)?\s*(?:\d{{1,2}}|{_NUM_WORD})\b", re.I),
-    re.compile(r"\b(?:powerpoint|pptx?|slide\s?deck|deck|pitch(?:\s?deck)?|presentation|slides?|report|proposal|case\s?study|business\s?case|briefing|brief)\b", re.I),
+    re.compile(r"\b(?:power\s?point|powr?point|powerpint|pptx?|pprt|slide\s?deck|deck|pitch(?:\s?deck)?|presenta[a-z]{0,4}|slides?|report|proposal|case\s?study|business\s?case|briefing|brief)\b", re.I),
     re.compile(r"\b(?:about|on|of|for|titled|called|covering|regarding|over|into|around|using|use|based\s+on)\b", re.I),
     re.compile(r"\b(?:and|with|to|in|at|by|from|as|is|are|be|or)\b", re.I),
     re.compile(r"\b(?:a|an|the|my|our|this|that|some|any)\b", re.I),
@@ -224,6 +224,9 @@ def build_deck_summary(result: Dict[str, Any], opened: bool) -> str:
         visuals.append(f"{charts} editable chart{'s' if charts != 1 else ''}")
     if tables:
         visuals.append(f"{tables} table{'s' if tables != 1 else ''}")
+    images_n = ex.get("images_created", rep.get("images_created", 0))
+    if images_n:
+        visuals.append(f"{images_n} AI-generated visual{'s' if images_n != 1 else ''}")
     if visuals:
         lines.append(f"**Visuals:** {', '.join(visuals)}")
     if limitations:

@@ -289,13 +289,14 @@ def generate_slides_content(
             "You are a world-class presentation designer and domain expert (McKinsey / Sequoia / ChatGPT-grade). Generate rich, concrete, editable slide content "
             "for ONLY the requested batch of slides. Return ONLY valid JSON: {\"slides\": [...]}. "
             "Each slide object MUST contain: slide_index, visual_type, title (Action Title stating a specific conclusion or mechanism, NEVER generic filler), subtitle (1 crisp takeaway line), "
-            "lead_paragraph (1-2 substantive prose sentences explaining the strategic why/mechanism before the bullets or visual), "
-            "bullets (list of 3-5 substantive strings formatted as 'Bold Lead-In: concrete mechanism, trade-off, or operational step', 14-24 words each — NEVER generic fluff like 'Empowering innovation'), "
+            "lead_paragraph (2-3 substantive prose sentences, 220-380 chars, explaining the strategic why, causal mechanism, and key implication before the bullets or visual), "
+            "bullets (list of 4-5 substantive strings formatted as 'Bold Lead-In: concrete mechanism, trade-off, unit-economic number, or operational step', 16-28 words each — NEVER generic fluff like 'Empowering innovation'), "
             "kpis (list of 2-3 dicts {label, value} ONLY when real numbers exist in the request/vault — otherwise []), "
             "diagram_steps (list of 3-4 dicts {step, detail} when visual_type is diagram_flow, pyramid_funnel, or timeline_roadmap), "
             "chart (null OR {chart_type: 'column'|'bar'|'line'|'line_markers'|'area'|'area_stacked'|'pie'|'doughnut'|'scatter'|'radar'|'column_stacked'|'bar_stacked'|'funnel'|'waterfall', title, categories: [...], series: [{name, values: [numbers]}]}), "
             "table (null OR {headers: [...], rows: [[...], [...]]}), "
-            "visual_instructions (short design note), and notes (3-4 sentence speaker notes explaining the slide narrative and any assumptions). "
+            "image_prompt (string or null — ONLY on 2-3 high-impact visual slides such as cover/slide 1, problem/context, or product/experience; write a crisp editorial photography or concept illustration prompt with NO text/words/letters inside the image, matching the deck's vibe), "
+            "visual_instructions (short design note), and notes (4-5 sentence speaker notes explaining the slide narrative, evidence, and any assumptions). "
             "ZERO-HALLUCINATION & ANTI-SLOP RULES: NEVER invent fake KPI percentages (like '40%' or '60%'); if a metric is not in the user request or Knowledge Vault, omit it or mark '[Est. Benchmark]'. "
             "BANNED FILLER WORDS: 'leverage', 'synergy', 'holistic', 'best-in-class', 'seamless', 'empowering', 'revolutionizing'. "
             "When the Knowledge Vault has no domain data for the topic, STILL write complete, realistic, domain-accurate strategic/business content and label any illustrative numbers inline as '(estimate)' or '(illustrative)'. "
@@ -304,7 +305,7 @@ def generate_slides_content(
             "MATH & METRIC LOGIC: never misinterpret metrics (e.g. NRR < 100% is net contraction, NEVER call <100% NRR 'strong' or 'high'; burn multiple > 2.0x is inefficient).\n"
             f"Density rules: {skill.density_rules}\n{mastery}\n{skill_md_excerpt}"
         )
-        contract_block = f"\nStrategic Argument Contract (follow this thesis & logic):\n{strategic_contract[:2200]}\n" if strategic_contract else ""
+        contract_block = f"\nStrategic Argument Contract (follow this thesis & logic):\n{strategic_contract[:4000]}\n" if strategic_contract else ""
         user_p = (
             f"Original Request: {prompt}\n"
             f"Deck Title: {brief['title']} | Audience: {brief['audience']} | Theme: {design['theme_name']}\n"
@@ -338,6 +339,7 @@ def generate_slides_content(
                     "diagram_steps": s.get("diagram_steps") if isinstance(s.get("diagram_steps"), list) else [],
                     "chart": s.get("chart") if isinstance(s.get("chart"), dict) else None,
                     "table": s.get("table") if isinstance(s.get("table"), dict) else None,
+                    "image_prompt": str(s.get("image_prompt") or "").strip() or None,
                     "visual_instructions": str(s.get("visual_instructions") or "").strip(),
                     "notes": str(s.get("notes") or "").strip(),
                 }
@@ -377,7 +379,7 @@ def _sanitize_chart(chart: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
     allowed = (
         "column", "bar", "line", "line_markers", "area", "area_stacked",
         "pie", "doughnut", "scatter", "radar",
-        "column_stacked", "bar_stacked", "scatter_lines",
+        "column_stacked", "bar_stacked", "scatter_lines", "funnel", "waterfall",
     )
     if ctype not in allowed:
         ctype = "column"
@@ -477,8 +479,8 @@ def validate_and_repair_slides(
         # Overflow guard: trim overly long bullets cleanly
         trimmed_bullets = []
         for b in s.get("bullets", [])[:5]:
-            if len(b) > 130:
-                trimmed_bullets.append(b[:127].rstrip() + "...")
+            if len(b) > 240:
+                trimmed_bullets.append(b[:237].rstrip() + "...")
                 repairs.append(f"Slide {idx}: condensed long bullet to prevent text clipping")
             else:
                 trimmed_bullets.append(b)
@@ -504,7 +506,7 @@ def validate_and_repair_slides(
 
         # Remove unfilled bracket placeholders from all user-facing text.
         ph_count = 0
-        for field in ("title", "subtitle", "notes", "visual_instructions"):
+        for field in ("title", "subtitle", "lead_paragraph", "image_prompt", "notes", "visual_instructions"):
             if isinstance(s.get(field), str):
                 s[field], n = _strip_placeholders(s[field])
                 ph_count += n
