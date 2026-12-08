@@ -1,10 +1,13 @@
 """Inference engine router: Ollama & MLX-LM are primary local backends; AirLLM is optional 70B batch fallback."""
+import logging
 from typing import Any, Dict, List, Optional
 
 from core.config import settings
 from inference.airllm_adapter import AirLLMAdapter, AirLLMError, airllm_adapter
 from inference.mlx_client import MLXClient, MLXInferenceError, mlx_client
 from inference.ollama_client import OllamaClient, ollama_client
+
+logger = logging.getLogger(__name__)
 
 
 class InferenceRouter:
@@ -104,6 +107,7 @@ class InferenceRouter:
                 res["fallback_used"] = False
                 return res
             except (MLXInferenceError, Exception) as exc:
+                logger.warning("MLX backend failed, falling back to Ollama: %s", exc)
                 if not fallback_to_ollama:
                     raise
                 res = self.ollama.chat(messages=messages, model=settings.DEFAULT_MODEL, **kwargs)

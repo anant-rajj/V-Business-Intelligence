@@ -1263,7 +1263,7 @@ def ask_v(req: ChatRequest) -> Dict[str, Any]:
         res = inference_router.chat(
             messages=messages,
             backend=req.backend,
-            model=chosen_model,
+            model=None if req.backend == "mlx" else chosen_model,
             fallback_to_ollama=(req.backend != "airllm"),
             num_ctx=settings.DEFAULT_NUM_CTX,
             images=att_images or None,
@@ -1569,10 +1569,30 @@ def quick_access_run(req: QuickAccessRequest) -> Dict[str, Any]:
             citations = cres.get("citations", [])
         else:
             conv_id = req.conversation_id if req.options.use_memory else None
+            # Quick Access prioritizes latency: route chat/coach to the small
+            # fast model when installed; council/agent keep the full model.
+            qa_model = db.get_setting("qa_model", "") or settings.QA_MODEL
+            try:
+                installed = {str(m.get("name") or m.get("model")) for m in ollama_client.list_models()}
+            except Exception:
+                installed = set()
+            model_override = qa_model if qa_model in installed else None
+            # Plain chat goes to the MLX 1.5B (~110 tok/s, ~2s replies) when
+            # present — Quick Access is a latency surface. Coach/council/agent
+            # keep the full 14B for depth. MLX failure falls back to Ollama.
+            use_mlx = mode == "chat"
+            if use_mlx:
+                try:
+                    from inference.mlx_client import mlx_client
+                    use_mlx = mlx_client.is_available() and bool(mlx_client.list_local_models())
+                except Exception:
+                    use_mlx = False
             ares = ask_v(ChatRequest(
                 message=prompt,
                 conversation_id=conv_id,
                 mode=mode,
+                model=None if use_mlx else model_override,
+                backend="mlx" if use_mlx else settings.DEFAULT_BACKEND,
                 use_rag=req.options.use_rag,
             ))
             answer = ares.get("reply", "")
