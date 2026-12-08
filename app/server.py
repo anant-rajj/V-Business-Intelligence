@@ -1569,19 +1569,10 @@ def quick_access_run(req: QuickAccessRequest) -> Dict[str, Any]:
             citations = cres.get("citations", [])
         else:
             conv_id = req.conversation_id if req.options.use_memory else None
-            # Quick Access prioritizes latency: route chat/coach to the small
-            # fast model when installed; council/agent keep the full model.
-            qa_model = db.get_setting("qa_model", "") or settings.QA_MODEL
-            try:
-                installed = {str(m.get("name") or m.get("model")) for m in ollama_client.list_models()}
-            except Exception:
-                installed = set()
-            model_override = qa_model if qa_model in installed else None
             ares = ask_v(ChatRequest(
                 message=prompt,
                 conversation_id=conv_id,
                 mode=mode,
-                model=model_override,
                 use_rag=req.options.use_rag,
             ))
             answer = ares.get("reply", "")

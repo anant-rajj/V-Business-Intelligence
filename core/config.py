@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     DEFAULT_BACKEND: str = "ollama"
     DEFAULT_MODEL: str = "vbi-coach-qwen:latest"
-    FAST_MODEL: str = "qwen3:14b-q4_K_M"
+    FAST_MODEL: str = "qwen2.5:3b-instruct"
     QA_MODEL: str = "qwen2.5:3b-instruct"
     MODEL_RAM_BUDGET_GB: float = 12.0
     DEFAULT_NUM_CTX: int = 4096
