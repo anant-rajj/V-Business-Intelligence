@@ -15,8 +15,22 @@ Other launch/stop commands:
 
 ```bash
 ./scripts/launch_vbi.sh   # daemonized backend + web UI
+./scripts/start_backend.sh  # headless backend only (no window, nohup)
 ./scripts/stop.sh         # stop backend and unload models
 ```
+
+### Headless backend (invisible, auto-start)
+
+Run the backend with no app window and have it auto-start at login:
+
+```bash
+./scripts/install_backend_service.sh           # install launchd agent + start now
+./scripts/install_backend_service.sh --remove  # uninstall
+```
+
+The agent (`ai.vbi.backend`) runs uvicorn directly — nothing visible in the
+Dock or app switcher, auto-restarts on crash, survives reboots. Quick Access
+and `http://127.0.0.1:8001` work exactly the same.
 
 Optional install flags:
 - `./scripts/install.sh --backend-only` (skip the macOS companion app)
