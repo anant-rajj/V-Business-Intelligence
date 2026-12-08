@@ -24,17 +24,11 @@ repos/*
 # Personal / machine-local data — never publish
 VBI-HANDOFF.md
 uploads/
-knowledge_library/uploaded/
-knowledge_library/encyclopedia_pdfs/
-knowledge_library/**/*.pdf
 
 # Caches, user assets & generated versions (regenerable)
-presentations/templates_cache/
-presentations/user_templates/
 presentations/versions/
 
 # macOS companion build artifacts (already covered by macos/.gitignore, belt & braces)
 *.app/
 
 # Third-party vendored skill repos (re-clonable upstream; kept as local gitlinks otherwise)
-skills/vendor/
