@@ -256,71 +256,98 @@ def _add_native_chart(slide, chart_spec: Dict[str, Any], theme: ThemeSpec, left:
         pass
 
 
-def _render_cover(slide, title: str, subtitle: str, theme: ThemeSpec, logo_path: Optional[str] = None) -> None:
-    # 100% plain white human-made cover: pure #FFFFFF, black/gray text, zero colored banners/bars/panels.
-    _set_bg(slide, _rgb("#FFFFFF"))
+def _render_cover(
+    slide,
+    title: str,
+    subtitle: str,
+    theme: ThemeSpec,
+    logo_path: Optional[str] = None,
+    cover_image_path: Optional[str] = None,
+) -> None:
+    _set_bg(slide, _rgb(theme.bg_hex))
+    has_hero = bool(cover_image_path and Path(cover_image_path).exists())
 
-    tb = slide.shapes.add_textbox(Inches(0.9), Inches(2.2), Inches(11.5), Inches(2.0))
+    # Subtle vertical accent bar on left
+    accent = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, Inches(0.65), Inches(1.8), Inches(0.1), Inches(3.6)
+    )
+    accent.fill.solid()
+    accent.fill.fore_color.rgb = _rgb(theme.primary_hex)
+    accent.line.fill.background()
+
+    text_w = 6.2 if has_hero else 11.4
+    tb = slide.shapes.add_textbox(Inches(0.95), Inches(1.85), Inches(text_w), Inches(2.3))
     tf = tb.text_frame
     tf.word_wrap = True
     p = tf.paragraphs[0]
     p.text = title
-    p.font.name = "Calibri"
-    p.font.size = Pt(38)
+    p.font.name = theme.title_font
+    p.font.size = Pt(34 if has_hero else 38)
     p.font.bold = True
-    p.font.color.rgb = _rgb("#000000")
+    p.font.color.rgb = _rgb(theme.text_hex)
 
     if subtitle:
-        stb = slide.shapes.add_textbox(Inches(0.9), Inches(4.3), Inches(11.5), Inches(1.1))
+        stb = slide.shapes.add_textbox(Inches(0.95), Inches(4.25), Inches(text_w), Inches(1.3))
         stf = stb.text_frame
         stf.word_wrap = True
         sp = stf.paragraphs[0]
         sp.text = subtitle
-        sp.font.name = "Calibri"
-        sp.font.size = Pt(18)
-        sp.font.color.rgb = _rgb("#595959")
+        sp.font.name = theme.body_font
+        sp.font.size = Pt(16 if has_hero else 18)
+        sp.font.color.rgb = _rgb(theme.muted_hex)
+
+    if has_hero:
+        try:
+            slide.shapes.add_picture(
+                str(cover_image_path),
+                Inches(7.45),
+                Inches(0.75),
+                width=Inches(5.35),
+                height=Inches(6.0),
+            )
+        except Exception:
+            pass
 
     if logo_path and Path(logo_path).exists():
         try:
-            slide.shapes.add_picture(logo_path, Inches(11.4), Inches(0.4), height=Inches(0.7))
+            slide.shapes.add_picture(logo_path, Inches(0.95), Inches(0.45), height=Inches(0.55))
         except Exception:
             pass
 
 
 def _render_header(slide, title: str, theme: ThemeSpec, slide_num: int, attribution: str = "") -> None:
-    _set_bg(slide, _rgb("#FFFFFF"))
+    _set_bg(slide, _rgb(theme.bg_hex))
 
-    hdr = slide.shapes.add_textbox(Inches(0.7), Inches(0.45), Inches(11.9), Inches(0.7))
+    hdr = slide.shapes.add_textbox(Inches(0.7), Inches(0.42), Inches(11.9), Inches(0.72))
     htf = hdr.text_frame
     htf.word_wrap = True
     hp = htf.paragraphs[0]
     hp.text = title
-    hp.font.name = "Calibri"
-    hp.font.size = Pt(24)
+    hp.font.name = theme.title_font
+    hp.font.size = Pt(23)
     hp.font.bold = True
-    hp.font.color.rgb = _rgb("#000000")
+    hp.font.color.rgb = _rgb(theme.text_hex)
 
-    # Subtle 0.75pt light-gray rule (normal human PowerPoint style, zero colored bars)
-    line = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.7), Inches(1.22), Inches(11.9), Inches(0.012))
+    line = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.7), Inches(1.2), Inches(11.9), Inches(0.018))
     line.fill.solid()
-    line.fill.fore_color.rgb = _rgb("#D9D9D9")
+    line.fill.fore_color.rgb = _rgb(theme.primary_hex)
     line.line.fill.background()
 
     if attribution:
         atb = slide.shapes.add_textbox(Inches(0.7), Inches(6.95), Inches(10.5), Inches(0.35))
         ap = atb.text_frame.paragraphs[0]
         ap.text = attribution[:110]
-        ap.font.name = "Calibri"
+        ap.font.name = theme.body_font
         ap.font.size = Pt(10)
-        ap.font.color.rgb = _rgb("#7F7F7F")
+        ap.font.color.rgb = _rgb(theme.muted_hex)
 
     ntb = slide.shapes.add_textbox(Inches(12.0), Inches(6.95), Inches(0.65), Inches(0.35))
     np = ntb.text_frame.paragraphs[0]
     np.text = str(slide_num)
     np.alignment = PP_ALIGN.RIGHT
-    np.font.name = "Calibri"
+    np.font.name = theme.body_font
     np.font.size = Pt(10)
-    np.font.color.rgb = _rgb("#7F7F7F")
+    np.font.color.rgb = _rgb(theme.muted_hex)
 
 
 def _style_table_cell_xml(cell, *, is_header: bool, is_last_row: bool, right_align: bool) -> None:
@@ -382,7 +409,7 @@ def _render_bullets_box(slide, bullets: List[str], theme: ThemeSpec, left: float
 
 def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_num: int, attribution: str = "") -> None:
     if spec.get("role") == "section_divider":
-        _set_bg(slide, _rgb("#FFFFFF"))
+        _set_bg(slide, _rgb(theme.bg_hex))
         bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.85), Inches(2.5), Inches(0.12), Inches(2.0))
         bar.fill.solid()
         bar.fill.fore_color.rgb = _rgb(theme.primary_hex)
@@ -422,40 +449,41 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
     if spec.get("notes"):
         slide.notes_slide.notes_text_frame.text = str(spec["notes"])
 
-    # Clean KPI strip at top (subtle light fill, hairline border, no heavy boxes)
-    top_y = 1.42
+    # Clean lead paragraph + KPI strip at top (never drop lead_paragraph when KPIs exist)
+    top_y = 1.38
     lead_para = str(spec.get("lead_paragraph") or "").strip()
-    if lead_para and not kpis:
-        ltb = slide.shapes.add_textbox(Inches(0.7), Inches(top_y), Inches(11.9), Inches(0.68))
+    if lead_para:
+        lead_h = 0.72 if kpis else 0.85
+        ltb = slide.shapes.add_textbox(Inches(0.7), Inches(top_y), Inches(11.9), Inches(lead_h))
         ltf = ltb.text_frame
         ltf.word_wrap = True
         lp = ltf.paragraphs[0]
-        lp.text = lead_para[:260]
-        lp.font.name = "Calibri"
+        lp.text = lead_para[:380]
+        lp.font.name = theme.body_font
         lp.font.size = Pt(12.5)
-        lp.font.color.rgb = _rgb("#334155")
-        top_y = 2.18
+        lp.font.color.rgb = _rgb(theme.text_hex)
+        top_y += lead_h + 0.08
 
     if kpis:
         k_count = min(len(kpis), 4)
         kw = (11.9 - 0.25 * (k_count - 1)) / k_count
         for ki, kpi in enumerate(kpis[:k_count]):
             kx = 0.7 + ki * (kw + 0.25)
-            kc = _add_card(slide, kx, 1.4, kw, 1.05, "#FFFFFF", "#D9D9D9")
+            kc = _add_card(slide, kx, top_y, kw, 0.98, theme.surface_hex, "#CBD5E1")
             ktf = kc.text_frame
             ktf.word_wrap = True
             kp1 = ktf.paragraphs[0]
             kp1.text = str(kpi.get("value", "--"))
-            kp1.font.name = "Calibri"
-            kp1.font.size = Pt(22)
+            kp1.font.name = theme.title_font
+            kp1.font.size = Pt(20)
             kp1.font.bold = True
-            kp1.font.color.rgb = _rgb("#000000")
+            kp1.font.color.rgb = _rgb(theme.primary_hex)
             kp2 = ktf.add_paragraph()
             kp2.text = str(kpi.get("label", ""))
-            kp2.font.name = "Calibri"
-            kp2.font.size = Pt(11)
-            kp2.font.color.rgb = _rgb("#595959")
-        top_y = 2.75
+            kp2.font.name = theme.body_font
+            kp2.font.size = Pt(10.5)
+            kp2.font.color.rgb = _rgb(theme.muted_hex)
+        top_y += 1.12
 
     # 1. Native Editable Table (+ insight bullets so table slides always have explanatory text)
     if table_data and len(table_data) > 0:
@@ -526,6 +554,23 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
             else:
                 _render_funnel_chart(slide, step_labels, [], "", 2.0, top_y + 0.1, 9.3, 6.4 - top_y)
             return
+
+    # 2c. Bespoke AI-generated Editorial Visual Split (when slide has an image_path)
+    img_path = spec.get("image_path")
+    if img_path and Path(str(img_path)).exists():
+        img_h = min(4.35, max(2.8, 6.5 - top_y))
+        if bullets:
+            _render_bullets_box(slide, bullets, theme, 0.7, top_y + 0.1, 6.3, 6.5 - top_y, font_size=14)
+            try:
+                slide.shapes.add_picture(str(img_path), Inches(7.35), Inches(top_y + 0.1), width=Inches(5.25), height=Inches(img_h))
+            except Exception:
+                pass
+        else:
+            try:
+                slide.shapes.add_picture(str(img_path), Inches(1.5), Inches(top_y + 0.1), width=Inches(10.3), height=Inches(img_h))
+            except Exception:
+                pass
+        return
 
     # 3. Clean 2-Column Split (separated by a thin vertical divider, NO chunky boxes)
     if (family == "before_after" or variant in ("split_left", "split_right") or vtype == "two_column_cards") and len(bullets) >= 2:
@@ -625,6 +670,7 @@ def render_themed_pptx(
         subtitle=deck_spec.get("subtitle", "V Business Intelligence"),
         theme=theme,
         logo_path=deck_spec.get("logo_path"),
+        cover_image_path=deck_spec.get("cover_image_path"),
     )
 
     for idx, s in enumerate(slides, start=2):

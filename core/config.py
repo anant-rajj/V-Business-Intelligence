@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     RAM_WARNING_PERCENT: float = 88.0
     RAM_CRITICAL_PERCENT: float = 94.0
     MAX_SWAP_GB: float = 6.0
-    SWAP_BLOCK_GB: float = 14.0
+    SWAP_BLOCK_GB: float = 20.0  # 24 GB M5: stale swap residue is common; RAM checks below still guard real pressure
     MIN_FREE_DISK_GB: float = 50.0
 
     # Chunking

@@ -13,6 +13,7 @@ function renderMarkdown(md) {
   const out = [];
   let i = 0, inCode = false, codeBuf = [];
   const inline = (s) => escapeHtml(s)
+    .replace(/!\[([^\]]*)\]\((\/api\/images\/file\?[^)]+)\)/g, '<img src="$2" alt="$1" style="max-width:100%;border-radius:10px;margin:10px 0;display:block;" />')
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
@@ -1097,6 +1098,29 @@ async function studioBuildStory(render) {
 async function studioOpenPptx(fp) {
   try { await api("/api/presentations/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filepath: fp }) }); }
   catch (e) { alert("Open failed: " + e.message); }
+}
+
+async function studioGenerateImage() {
+  const prompt = (document.getElementById("studioImgPrompt")?.value || "").trim();
+  if (!prompt) return;
+  const w = parseInt(document.getElementById("studioImgWidth")?.value || "768", 10);
+  const h = parseInt(document.getElementById("studioImgHeight")?.value || "512", 10);
+  _showOut("studioImgOutput", `<div class="muted">Generating local MLX image (Z-Image-Turbo 4-bit)...</div>`);
+  try {
+    const res = await api("/api/images/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, width: w, height: h, steps: 8 }),
+    });
+    _showOut(
+      "studioImgOutput",
+      `<h4>Generated Visual (${escapeHtml(res.model || "z-image-turbo-4bit")} • ${res.elapsed_s || 0}s)</h4>
+       <p class="muted" style="font-size:12px">Saved: <code>${escapeHtml(res.output || "")}</code></p>
+       <img src="${escapeHtml(res.image_url || "")}" alt="Generated Visual" style="max-width:100%;border-radius:10px;margin-top:8px;" />`
+    );
+  } catch (e) {
+    _showOut("studioImgOutput", `<div style="color:var(--danger)">Error: ${escapeHtml(e.message)}</div>`);
+  }
 }
 
 async function studioRealityFinance() {

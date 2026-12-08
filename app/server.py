@@ -613,7 +613,9 @@ AGENT_SYSTEM = (
     "6. mcp_list — list available tools on a local MCP server (e.g. 'powerpoint-mcp').\n"
     "   args: {\"server_name\": \"powerpoint-mcp\"}\n"
     "7. mcp_call — invoke a tool on a local MCP server (e.g. 'powerpoint-mcp' -> 'pptx_create_deck', 'pptx_add_slide', 'pptx_inspect_deck').\n"
-    "   args: {\"server_name\": \"powerpoint-mcp\", \"tool_name\": \"<tool>\", \"arguments\": {...}}\n\n"
+    "   args: {\"server_name\": \"powerpoint-mcp\", \"tool_name\": \"<tool>\", \"arguments\": {...}}\n"
+    "8. generate_image — generate a bespoke local AI image (Z-Image-Turbo 4-bit MLX) and save as PNG.\n"
+    "   args: {\"prompt\": \"<vivid visual description, no text in image>\", \"width\": 768, \"height\": 512}\n\n"
     "PROTOCOL: Reply with EXACTLY ONE JSON object and nothing else:\n"
     "- To call a tool: {\"tool\": \"<name>\", \"arguments\": {...}}\n"
     "- To finish: {\"answer\": \"<your final markdown answer>\"}\n"
@@ -670,6 +672,14 @@ def _agent_execute_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 str(args.get("server_name", "powerpoint-mcp")),
                 str(args.get("tool_name", "")),
                 args.get("arguments") or {},
+            )
+        if name == "generate_image":
+            from presentations.image_gen import generate_single_image
+            return generate_single_image(
+                str(args.get("prompt", "")),
+                width=int(args.get("width") or 768),
+                height=int(args.get("height") or 512),
+                steps=int(args.get("steps") or 8),
             )
         return {"error": f"unknown tool '{name}'"}
     except Exception as exc:
@@ -1121,11 +1131,56 @@ def _run_deck_edit(req, conv_id, msg, progress_cb):
 
 # --- Ask V (Chat + Local RAG) ---
 @app.post("/api/ask")
+def _maybe_handle_image_request(req: ChatRequest, conv_id: str) -> Optional[Dict[str, Any]]:
+    """Route explicit image-generation requests to local MLX FLUX.2 Klein 4B."""
+    from presentations.image_gen import extract_image_prompt, generate_single_image, is_image_request
+    msg = (req.message or "").strip()
+    if not is_image_request(msg):
+        return None
+    img_prompt = extract_image_prompt(msg)
+    res = generate_single_image(img_prompt, width=768, height=512, steps=8)
+    if not res.get("ok"):
+        reply = f"**Image generation failed:** {res.get('error', 'unknown error')}"
+        return {
+            "conversation_id": conv_id,
+            "backend": "mlx_image",
+            "model": "z-image-turbo-4bit",
+            "reply": reply,
+            "citations": [],
+            "tokens_per_sec": 0.0,
+        }
+    out_path = str(res["output"])
+    from urllib.parse import quote
+    img_url = f"/api/images/file?path={quote(out_path)}"
+    reply = (
+        f"**Image generated successfully**\n\n"
+        f"- **Prompt:** {img_prompt}\n"
+        f"- **Model:** `z-image-turbo-4bit` (offline MLX, {res.get('elapsed_s', 0)}s)\n"
+        f"- **Saved at:** `{out_path}`\n\n"
+        f"![Generated Image]({img_url})"
+    )
+    db.save_message(conv_id, msg[:60], "z-image-turbo-4bit", "user", msg)
+    db.save_message(conv_id, msg[:60], "z-image-turbo-4bit", "assistant", reply, [])
+    return {
+        "conversation_id": conv_id,
+        "backend": "mlx_image",
+        "model": "z-image-turbo-4bit",
+        "reply": reply,
+        "image_path": out_path,
+        "image_url": img_url,
+        "citations": [],
+        "tokens_per_sec": 0.0,
+    }
+
+
 def ask_v(req: ChatRequest) -> Dict[str, Any]:
     conv_id = req.conversation_id or str(uuid.uuid4())
     deck_resp = _maybe_handle_deck_request(req, conv_id)
     if deck_resp is not None:
         return deck_resp
+    img_resp = _maybe_handle_image_request(req, conv_id)
+    if img_resp is not None:
+        return img_resp
     model = req.model or db.get_setting("active_model", settings.DEFAULT_MODEL)
     if req.mode == "agent":
         return _run_agent_loop(req, model, conv_id)
@@ -1255,6 +1310,17 @@ def ask_v_stream(req: ChatRequest) -> StreamingResponse:
             yield f"data: {_json.dumps({'type': 'done', 'model': out.get('model', model), 'eval_count': 0, 'tokens_per_sec': 0.0, 'total_duration_sec': 0.0, 'ram_used_gb': 0.0})}\n\n"
 
         return StreamingResponse(_deck_gen(), media_type="text/event-stream")
+
+    from presentations.image_gen import is_image_request
+    if is_image_request(_smsg):
+        def _img_gen():
+            yield f"data: {_json.dumps({'type': 'citations', 'citations': []})}\n\n"
+            yield f"data: {_json.dumps({'type': 'status', 'message': 'Generating local MLX image (Z-Image-Turbo 4-bit)...'})}\n\n"
+            out = _maybe_handle_image_request(req, _sconv) or {}
+            reply = out.get("reply") or "Image generation failed."
+            yield f"data: {_json.dumps({'type': 'token', 'delta': reply, 'tokens_so_far': 1, 'tokens_per_sec': 0.0, 'model': 'z-image-turbo-4bit'})}\n\n"
+            yield f"data: {_json.dumps({'type': 'done', 'model': 'z-image-turbo-4bit', 'eval_count': 0, 'tokens_per_sec': 0.0, 'total_duration_sec': 0.0, 'ram_used_gb': 0.0})}\n\n"
+        return StreamingResponse(_img_gen(), media_type="text/event-stream")
 
     if req.attachments:
         conv_id = req.conversation_id or str(uuid.uuid4())
@@ -1511,6 +1577,40 @@ def quick_access_run(req: QuickAccessRequest) -> Dict[str, Any]:
         raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail={"error": str(exc)})
+
+
+@app.post("/api/images/generate")
+def api_generate_image(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Generate a local offline AI image via MLX FLUX.2 Klein 4B."""
+    from urllib.parse import quote
+    from presentations.image_gen import generate_single_image
+
+    prompt = str(payload.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="prompt is required")
+    res = generate_single_image(
+        prompt,
+        width=int(payload.get("width") or 768),
+        height=int(payload.get("height") or 512),
+        steps=int(payload.get("steps") or 8),
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=503, detail=res.get("error") or "Image generation failed")
+    res["image_url"] = f"/api/images/file?path={quote(str(res['output']))}"
+    return res
+
+
+@app.get("/api/images/file")
+def api_get_image_file(path: str) -> FileResponse:
+    """Serve a generated image safely from VBI Images or outputs directories."""
+    p = Path(path).expanduser().resolve()
+    allowed_roots = (
+        (Path.home() / "Documents" / "VBI").resolve(),
+        settings.OUTPUTS_DIR.resolve(),
+    )
+    if not any(str(p).startswith(str(root)) for root in allowed_roots) or not p.exists():
+        raise HTTPException(status_code=404, detail="Image not found")
+    return FileResponse(str(p), media_type="image/png")
 
 
 @app.post("/api/council/run")

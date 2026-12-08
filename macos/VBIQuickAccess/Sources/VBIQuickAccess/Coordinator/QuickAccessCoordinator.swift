@@ -74,6 +74,20 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
         }
     }
 
+    /// Launch the VBI backend if it isn't already running, then wait for it.
+    /// The .app auto-starts uvicorn on 127.0.0.1:8001 when opened.
+    private func ensureBackend() async {
+        if await apiClient.ping() { return }
+        let appURL = URL(fileURLWithPath: "/Applications/V Business Intelligence.app")
+        if FileManager.default.fileExists(atPath: appURL.path) {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+        }
+        for _ in 0..<30 {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if await apiClient.ping() { return }
+        }
+    }
+
     func submit(prompt: String) async {
         let clean = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, !isProcessing else { return }
@@ -81,6 +95,8 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
 
         stateManager.setRequest(UUID().uuidString, prompt: clean)
         stateManager.setState(.submitting)
+
+        await ensureBackend()
 
         do {
             stateManager.setState(.thinking)
@@ -91,16 +107,27 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
             stateManager.setState(.saving)
             let save = await outputManager.save(prompt: clean, response: response, mode: mode)
 
-            if save.allRequiredSucceeded {
+            // File save is the canonical output — required. Notes is best-effort:
+            // a missing Automation permission must never turn a good answer orange.
+            if save.fileError == nil {
+                if let noteErr = save.noteError {
+                    FileHandle.standardError.write("qa: notes save failed (non-fatal): \(noteErr)\n".data(using: .utf8)!)
+                }
                 stateManager.setState(.completed)
             } else {
-                stateManager.setState(.error("Partial save — \(save.errorSummary)"))
+                stateManager.setState(.error("Save failed — \(save.fileError!)"))
             }
         } catch {
             stateManager.setState(.error(error.localizedDescription))
         }
 
         isProcessing = false
+
+        // Return to Ready shortly after a success so the dot doesn't sit on Completed.
+        if case .completed = stateManager.state {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if case .completed = stateManager.state { stateManager.reset() }
+        }
     }
 
     // MARK: - Menu bar
@@ -198,7 +225,11 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
         let b = BatteryMonitor.snapshot()
         let menu = NSMenu()
 
-        let title = NSMenuItem(title: "Charge your Mac", action: nil, keyEquivalent: "")
+        // "Charge your Mac" only makes sense on battery; on AC/charging the
+        // header stays neutral like the real macOS battery menu.
+        let title = NSMenuItem(
+            title: (b.present && !b.onACPower) ? "Charge your Mac" : "Battery",
+            action: nil, keyEquivalent: "")
         title.isEnabled = false
         menu.addItem(title)
 
@@ -248,8 +279,46 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
         Task { @MainActor in await debugSubmitForTest() }
     }
 
-    /// Full pipeline test without keyboard: inference -> markdown -> notes.
+    /// Runs scripts/repair.sh — the same auto-fix pipeline used in the field:
+    /// starts Ollama/backend if down, aliases missing models, warms the model,
+    /// then smoke-tests inference. Idempotent; ~3s when healthy.
+    private func runRepairScript() async -> String {
+        let path = UserDefaults.standard.string(forKey: "vbi.repairScript")
+            ?? NSHomeDirectory() + "/Desktop/NECCC/V-Business-Intelligence/scripts/repair.sh"
+        guard FileManager.default.isExecutableFile(atPath: path) else {
+            return "repair script missing or not executable: \(path)"
+        }
+        return await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/bin/bash")
+                p.arguments = [path]
+                let pipe = Pipe()
+                p.standardOutput = pipe
+                p.standardError = pipe
+                do { try p.run() } catch {
+                    cont.resume(returning: "repair failed to launch: \(error.localizedDescription)")
+                    return
+                }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                cont.resume(returning: String(data: data, encoding: .utf8) ?? "")
+            }
+        }
+    }
+
+    /// Full pipeline test without keyboard: auto-repair -> inference -> markdown -> notes.
     func debugSubmitForTest() async {
+        stateManager.setState(.thinking)
+        let report = await runRepairScript()
+        FileHandle.standardError.write(("qa repair report:\n" + report + "\n").data(using: .utf8)!)
+        if !report.contains("failed=0") {
+            let alert = NSAlert()
+            alert.messageText = "Auto-repair found problems"
+            alert.informativeText = String(report.suffix(900))
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
         await submit(prompt: "Explain the concept of unit economics in simple terms.")
         FileHandle.standardError.write("qa: selftest done state=\(stateManager.state)\n".data(using: .utf8)!)
     }

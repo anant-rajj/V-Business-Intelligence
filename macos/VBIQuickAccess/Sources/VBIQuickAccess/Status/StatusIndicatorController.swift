@@ -34,7 +34,7 @@ final class StatusIndicatorController {
         case .submitting: color = NSColor(calibratedRed: 0.23, green: 0.51, blue: 0.96, alpha: 1) // #3B82F6
         case .thinking: color = NSColor(calibratedRed: 0.38, green: 0.65, blue: 0.98, alpha: 1)   // #60A5FA
         case .saving: color = NSColor(calibratedRed: 0.23, green: 0.51, blue: 0.96, alpha: 1)
-        case .completed: color = NSColor(calibratedRed: 0.11, green: 0.31, blue: 0.85, alpha: 1)  // #1D4ED8
+        case .completed: color = NSColor(calibratedRed: 0.05, green: 0.60, blue: 0.25, alpha: 1)  // #109940 success green
         case .error: color = NSColor(calibratedRed: 0.85, green: 0.47, blue: 0.10, alpha: 1)
         }
         button.image = Self.dotImage(color: color)

@@ -98,6 +98,7 @@ class PresentationExecutionResult(BaseModel):
     mcp_connected: bool = False
     charts_created: int = 0
     tables_created: int = 0
+    images_created: int = 0
     sources_verified: int = 0
     errors: List[str] = Field(default_factory=list)
 
@@ -111,6 +112,7 @@ class IntelligenceReport(BaseModel):
     slides_edited: List[int] = Field(default_factory=list)
     charts_created: int = 0
     tables_created: int = 0
+    images_created: int = 0
     claims_total: int = 0
     claims_verified: int = 0
     claims_unverified: int = 0
