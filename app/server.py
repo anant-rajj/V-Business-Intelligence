@@ -1577,22 +1577,11 @@ def quick_access_run(req: QuickAccessRequest) -> Dict[str, Any]:
             except Exception:
                 installed = set()
             model_override = qa_model if qa_model in installed else None
-            # Plain chat goes to the MLX 1.5B (~110 tok/s, ~2s replies) when
-            # present — Quick Access is a latency surface. Coach/council/agent
-            # keep the full 14B for depth. MLX failure falls back to Ollama.
-            use_mlx = mode == "chat"
-            if use_mlx:
-                try:
-                    from inference.mlx_client import mlx_client
-                    use_mlx = mlx_client.is_available() and bool(mlx_client.list_local_models())
-                except Exception:
-                    use_mlx = False
             ares = ask_v(ChatRequest(
                 message=prompt,
                 conversation_id=conv_id,
                 mode=mode,
-                model=None if use_mlx else model_override,
-                backend="mlx" if use_mlx else settings.DEFAULT_BACKEND,
+                model=model_override,
                 use_rag=req.options.use_rag,
             ))
             answer = ares.get("reply", "")
