@@ -49,9 +49,16 @@ backend_url() {
 }
 
 # Locate an existing VBI backend repository (never vendored into this repo).
+# Quick Access lives inside the VBI repo at macos/VBIQuickAccess — when it does,
+# the repo root is three levels up from this script.
 find_vbi_repo() {
   if [ -n "${VBI_REPO:-}" ] && [ -f "${VBI_REPO}/app/server.py" ]; then
     echo "$VBI_REPO"; return 0
+  fi
+  local ancestor
+  ancestor="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." 2>/dev/null && pwd || true)"
+  if [ -n "$ancestor" ] && [ -f "$ancestor/app/server.py" ]; then
+    echo "$ancestor"; return 0
   fi
   local candidates=(
     "$HOME/Desktop/NECCC/V-Business-Intelligence"

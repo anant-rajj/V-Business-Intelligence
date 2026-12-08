@@ -70,6 +70,22 @@ struct QuickAccessResponse: Decodable {
     }
 }
 
+struct PowerPointStatus: Decodable {
+    let powerpointInstalled: Bool
+    let powerpointAppPath: String?
+    let pptMcpInstalled: Bool
+    let ready: Bool
+    let storeUrl: String?
+    let setupScript: String?
+
+    enum CodingKeys: String, CodingKey {
+        case powerpointInstalled = "powerpoint_installed"
+        case powerpointAppPath = "powerpoint_app_path"
+        case pptMcpInstalled = "ppt_mcp_installed"
+        case ready, storeUrl = "store_url", setupScript = "setup_script"
+    }
+}
+
 final class VBIAPIClient: @unchecked Sendable {
     private let baseURL: URL
     private let session: URLSession
@@ -97,6 +113,18 @@ final class VBIAPIClient: @unchecked Sendable {
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return false }
             return (try? JSONSerialization.jsonObject(with: data) as? [String: String])?["status"] == "ok"
         } catch { return false }
+    }
+
+    /// GET /api/system/powerpoint — PowerPoint.app + ppt-mcp bridge readiness.
+    func powerpointStatus() async -> PowerPointStatus? {
+        guard let url = URL(string: baseURL.absoluteString + "/api/system/powerpoint") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 5
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }
+            return try JSONDecoder().decode(PowerPointStatus.self, from: data)
+        } catch { return nil }
     }
 
     func submit(prompt: String, mode: String) async throws -> QuickAccessResponse {

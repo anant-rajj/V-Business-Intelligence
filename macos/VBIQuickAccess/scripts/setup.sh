@@ -32,6 +32,17 @@ write_json "$INSTALL_STATE" "{'installed_at': '$(date -u +%Y-%m-%dT%H:%M:%SZ)', 
 ok "Config written to $CONFIG_DIR"
 # Point the app at the backend URL via its UserDefaults key.
 defaults write "$BUNDLE_ID" vbi.backendURL "$(backend_url)" 2>/dev/null || true
+# Repo path lets the app find repair.sh / setup_powerpoint_mcp.sh for fixes.
+VBI_REPO_PATH="$(find_vbi_repo || true)"
+[ -n "$VBI_REPO_PATH" ] && defaults write "$BUNDLE_ID" vbi.repoPath "$VBI_REPO_PATH" 2>/dev/null || true
+
+step "E2" "PowerPoint MCP bridge"
+if [ -n "$VBI_REPO_PATH" ] && [ -f "$VBI_REPO_PATH/scripts/setup_powerpoint_mcp.sh" ]; then
+  "$VBI_REPO_PATH/scripts/setup_powerpoint_mcp.sh" \
+    || warn "ppt-mcp install unverified — live PowerPoint editing needs PowerPoint.app + one-time macOS permissions."
+else
+  warn "VBI repo not found yet — ppt-mcp bridge skipped (re-run install_backend.sh first)."
+fi
 
 step F "Build Quick Access app"
 if need_cmd swift; then

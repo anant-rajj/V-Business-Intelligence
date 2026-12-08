@@ -322,6 +322,27 @@ def get_status() -> Dict[str, Any]:
     }
 
 
+@app.get("/api/system/powerpoint")
+def powerpoint_status() -> Dict[str, Any]:
+    """PowerPoint MCP readiness — used by the VBI app and Quick Access to
+    show a setup button when PowerPoint.app or the ppt-mcp bridge is missing."""
+    from pathlib import Path as _P
+    from presentations.ppt_mcp_client import find_powerpoint_app
+
+    repo_root = _P(__file__).resolve().parent.parent
+    app_path = find_powerpoint_app()
+    ppt_mcp = repo_root / ".venv_ppt_mcp" / "bin" / "ppt-mcp"
+    mcp_ready = ppt_mcp.exists() and os.access(ppt_mcp, os.X_OK)
+    return {
+        "powerpoint_installed": app_path is not None,
+        "powerpoint_app_path": str(app_path) if app_path else None,
+        "ppt_mcp_installed": mcp_ready,
+        "ready": app_path is not None and mcp_ready,
+        "store_url": "https://apps.apple.com/us/search?term=Microsoft%20PowerPoint",
+        "setup_script": str(repo_root / "scripts" / "setup_powerpoint_mcp.sh"),
+    }
+
+
 @app.get("/api/backends")
 def list_backends() -> Dict[str, Any]:
     return inference_router.list_backends()

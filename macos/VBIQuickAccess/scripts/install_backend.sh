@@ -15,25 +15,40 @@ if api_ping "$URL"; then
 fi
 
 if [ -z "$VBI_REPO" ]; then
-  cat <<EOF
+  # Quick Access cannot work alone — the intelligence engine, skills,
+  # knowledge vault and document pipeline all live in the VBI repo.
+  # Auto-provision it so a Quick Access install always brings full VBI.
+  VBI_REPO="$HOME/V-Business-Intelligence"
+  if [ "${VBI_AUTO_INSTALL:-1}" = "1" ] && need_cmd git; then
+    info "VBI backend repository not found — cloning full VBI (skills, vault, models)..."
+    if [ -d "$VBI_REPO/.git" ]; then
+      (cd "$VBI_REPO" && git pull --ff-only) || warn "git pull failed — using existing checkout."
+    else
+      git clone --depth 1 https://github.com/anant-rajj/V-Business-Intelligence.git "$VBI_REPO" \
+        || { fail "Clone failed — clone manually: git clone https://github.com/anant-rajj/V-Business-Intelligence.git $VBI_REPO"; exit 1; }
+    fi
+    info "Running VBI installer (backend + models + skills + vault)..."
+    (cd "$VBI_REPO" && ./scripts/install.sh --backend-only) \
+      || warn "VBI install reported issues — re-run: cd $VBI_REPO && ./scripts/install.sh"
+  else
+    cat <<EOF
 $(fail "VBI backend repository not found.")
 
-Quick Access is only the companion UI — the intelligence engine is the
-separate VBI backend (FastAPI on $URL).
+Quick Access is only the companion UI — the intelligence engine, skills,
+knowledge vault and document pipeline all live in the VBI repo.
 
 To install it:
 
-  1. Clone the VBI backend repository, e.g.:
-       git clone <VBI-BACKEND-REPO-URL> ~/V-Business-Intelligence
-  2. cd ~/V-Business-Intelligence
-  3. ./scripts/install.sh      # creates .venv + installs pinned deps
-  4. ./scripts/launch.sh       # starts the API on 127.0.0.1:8001
-  5. Re-run this script.
+  git clone https://github.com/anant-rajj/V-Business-Intelligence.git ~/V-Business-Intelligence
+  cd ~/V-Business-Intelligence
+  ./scripts/install.sh      # backend + models + skills + vault + docs
+  ./scripts/launch.sh       # starts the API on 127.0.0.1:8001
 
 Or point this installer at an existing checkout:
   VBI_REPO=/path/to/V-Business-Intelligence ./scripts/install_backend.sh
 EOF
-  exit 1
+    exit 1
+  fi
 fi
 
 info "VBI repo found: $VBI_REPO"

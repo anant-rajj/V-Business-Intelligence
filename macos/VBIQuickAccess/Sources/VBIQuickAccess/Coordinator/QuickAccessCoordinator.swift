@@ -18,6 +18,8 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
     private var statusMenu: NSMenu?
     private var modeMenu: NSMenu?
     private var settingsWindow: NSWindow?
+    private var pptWindow: NSWindow?
+    private var pptStatusField: NSTextField?
     private var recordingMonitor: Any?
     private var resignObserver: NSObjectProtocol?
 
@@ -47,6 +49,145 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
             Task { @MainActor in self?.input.appDidResignActive() }
         }
         stateManager.setState(.idle)
+        Task { @MainActor in await autoCheckPowerPoint() }
+    }
+
+    /// One-time nudge on launch: if the PowerPoint MCP path isn't ready,
+    /// offer the setup window so deck generation can't silently fail later.
+    private func autoCheckPowerPoint() async {
+        try? await Task.sleep(nanoseconds: 5_000_000_000)
+        guard let status = await apiClient.powerpointStatus(), !status.ready else { return }
+        let alert = NSAlert()
+        alert.messageText = "PowerPoint tools not ready"
+        alert.informativeText = powerPointStatusText(status)
+        alert.addButton(withTitle: "Set Up PowerPoint…")
+        alert.addButton(withTitle: "Later")
+        if alert.runModal() == .alertFirstButtonReturn {
+            showPowerPointSetup(nil)
+        }
+    }
+
+    private func powerPointStatusText(_ s: PowerPointStatus) -> String {
+        var lines: [String] = []
+        lines.append(s.powerpointInstalled
+            ? "✓ Microsoft PowerPoint.app found\(s.powerpointAppPath.map { " — \($0)" } ?? "")"
+            : "✗ Microsoft PowerPoint.app not installed")
+        lines.append(s.pptMcpInstalled
+            ? "✓ ppt-mcp bridge installed"
+            : "✗ ppt-mcp bridge missing (needed to drive PowerPoint)")
+        lines.append("")
+        lines.append("Install PowerPoint, then use the setup window to finish wiring — deck generation needs both pieces.")
+        return lines.joined(separator: "\n")
+    }
+
+    private func vbiRepoRoot() -> String? {
+        if let p = UserDefaults.standard.string(forKey: "vbi.repoPath"), !p.isEmpty { return p }
+        // Derive from the repair script path: <repo>/scripts/repair.sh
+        let repair = UserDefaults.standard.string(forKey: "vbi.repairScript")
+            ?? NSHomeDirectory() + "/Desktop/NECCC/V-Business-Intelligence/scripts/repair.sh"
+        let url = URL(fileURLWithPath: repair).deletingLastPathComponent().deletingLastPathComponent()
+        return FileManager.default.fileExists(atPath: url.appending(path: "app/server.py").path) ? url.path : nil
+    }
+
+    @objc private func showPowerPointSetup(_ sender: Any?) {
+        if pptWindow == nil {
+            let w = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 460, height: 220),
+                styleMask: [.titled, .closable],
+                backing: .buffered, defer: false)
+            w.title = "VBI — PowerPoint Setup"
+            w.isReleasedWhenClosed = false
+            w.center()
+            pptWindow = w
+        }
+        guard let w = pptWindow else { return }
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 220))
+        let statusLabel = NSTextField(wrappingLabelWithString: "Checking…")
+        statusLabel.frame = NSRect(x: 20, y: 120, width: 420, height: 80)
+        statusLabel.font = .systemFont(ofSize: 12)
+        content.addSubview(statusLabel)
+        pptStatusField = statusLabel
+
+        let getBtn = NSButton(title: "Get PowerPoint", target: self, action: #selector(pptGetPowerPoint(_:)))
+        getBtn.bezelStyle = .rounded
+        getBtn.frame = NSRect(x: 20, y: 70, width: 140, height: 28)
+        content.addSubview(getBtn)
+
+        let fixBtn = NSButton(title: "Install PPT Tools", target: self, action: #selector(pptInstallTools(_:)))
+        fixBtn.bezelStyle = .rounded
+        fixBtn.frame = NSRect(x: 170, y: 70, width: 150, height: 28)
+        content.addSubview(fixBtn)
+
+        let recheck = NSButton(title: "Re-check", target: self, action: #selector(pptRecheck(_:)))
+        recheck.bezelStyle = .rounded
+        recheck.frame = NSRect(x: 330, y: 70, width: 110, height: 28)
+        content.addSubview(recheck)
+
+        let hint = NSTextField(wrappingLabelWithString: "Decks can still be generated as .pptx files without PowerPoint — the MCP bridge adds live editing inside the app.")
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.frame = NSRect(x: 20, y: 12, width: 420, height: 50)
+        content.addSubview(hint)
+
+        w.contentView = content
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+        Task { @MainActor in await refreshPowerPointStatus() }
+    }
+
+    private func refreshPowerPointStatus() async {
+        guard let status = await apiClient.powerpointStatus() else {
+            pptStatusField?.stringValue = "VBI backend unreachable — start it and re-check."
+            return
+        }
+        pptStatusField?.stringValue = powerPointStatusText(status)
+    }
+
+    @objc private func pptRecheck(_ sender: Any) {
+        pptStatusField?.stringValue = "Checking…"
+        Task { @MainActor in await refreshPowerPointStatus() }
+    }
+
+    @objc private func pptGetPowerPoint(_ sender: Any) {
+        let urlString = "https://apps.apple.com/us/search?term=Microsoft%20PowerPoint"
+        if let url = URL(string: urlString) { NSWorkspace.shared.open(url) }
+    }
+
+    /// Runs <repo>/scripts/setup_powerpoint_mcp.sh — installs the ppt-mcp
+    /// bridge into .venv_ppt_mcp. Safe to re-run; idempotent.
+    @objc private func pptInstallTools(_ sender: Any) {
+        guard let repo = vbiRepoRoot() else {
+            pptStatusField?.stringValue = "VBI repo path unknown — set 'vbi.repoPath' or reinstall via scripts/setup.sh."
+            return
+        }
+        let script = repo + "/scripts/setup_powerpoint_mcp.sh"
+        guard FileManager.default.fileExists(atPath: script) else {
+            pptStatusField?.stringValue = "setup_powerpoint_mcp.sh missing — update the VBI repo (git pull)."
+            return
+        }
+        pptStatusField?.stringValue = "Installing ppt-mcp tools…"
+        Task { @MainActor in
+            let output = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: "/bin/bash")
+                    p.arguments = [script]
+                    let pipe = Pipe()
+                    p.standardOutput = pipe
+                    p.standardError = pipe
+                    do { try p.run() } catch {
+                        cont.resume(returning: "failed to launch: \(error.localizedDescription)")
+                        return
+                    }
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    p.waitUntilExit()
+                    cont.resume(returning: String(data: data, encoding: .utf8) ?? "")
+                }
+            }
+            FileHandle.standardError.write(("qa ppt-mcp install:\n" + output + "\n").data(using: .utf8)!)
+            await refreshPowerPointStatus()
+        }
     }
 
     func shutdown() {
@@ -173,6 +314,10 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
         testItem.target = self
         menu.addItem(testItem)
 
+        let pptItem = NSMenuItem(title: "PowerPoint Setup…", action: #selector(showPowerPointSetup(_:)), keyEquivalent: "")
+        pptItem.target = self
+        menu.addItem(pptItem)
+
         let outDir = NSMenuItem(title: "Open VBI Output Folder", action: #selector(openOutputFolder(_:)), keyEquivalent: "")
         outDir.target = self
         menu.addItem(outDir)
@@ -284,7 +429,8 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
     /// then smoke-tests inference. Idempotent; ~3s when healthy.
     private func runRepairScript() async -> String {
         let path = UserDefaults.standard.string(forKey: "vbi.repairScript")
-            ?? NSHomeDirectory() + "/Desktop/NECCC/V-Business-Intelligence/scripts/repair.sh"
+            ?? vbiRepoRoot().map { $0 + "/scripts/repair.sh" }
+            ?? NSHomeDirectory() + "/V-Business-Intelligence/scripts/repair.sh"
         guard FileManager.default.isExecutableFile(atPath: path) else {
             return "repair script missing or not executable: \(path)"
         }

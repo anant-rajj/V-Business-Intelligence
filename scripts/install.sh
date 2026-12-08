@@ -84,18 +84,11 @@ fi
 info "E. PowerPoint MCP integration"
 if [ -x .venv_ppt_mcp/bin/ppt-mcp ]; then
   ok "ppt-mcp present (.venv_ppt_mcp)"
+elif "$ROOT/scripts/setup_powerpoint_mcp.sh"; then
+  ok "ppt-mcp installed"
 else
-  warn "ppt-mcp not found — attempting install into .venv_ppt_mcp"
-  if need uv; then
-    uv venv --python 3.12 .venv_ppt_mcp 2>/dev/null || true
-    uv pip install --python .venv_ppt_mcp/bin/python ppt-mcp python-pptx 2>/dev/null || true
-  fi
-  if [ -x .venv_ppt_mcp/bin/ppt-mcp ]; then
-    ok "ppt-mcp installed"
-  else
-    warn "ppt-mcp install unverified — see docs/BACKEND_INTEGRATION.md;"
-    warn "live PowerPoint editing needs PowerPoint.app + one-time macOS permissions."
-  fi
+  warn "ppt-mcp install unverified — see docs/BACKEND_INTEGRATION.md;"
+  warn "live PowerPoint editing needs PowerPoint.app + one-time macOS permissions."
 fi
 
 # ---------- F. Quick Access companion ----------
