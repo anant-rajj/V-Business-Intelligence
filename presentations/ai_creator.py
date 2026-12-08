@@ -56,6 +56,7 @@ def _llm_json(
     fallback_model: Optional[str] = None,
     temperature: float = 0.25,
     num_ctx: int = 8192,
+    max_tokens: Optional[int] = None,
 ) -> Tuple[Dict[str, Any], str]:
     """Call strictly local Ollama with JSON output, falling back from 8b to 4b only if needed."""
     primary = primary_model or settings.DEFAULT_MODEL
@@ -72,6 +73,7 @@ def _llm_json(
                     temperature=temperature,
                     json_mode=use_json,
                     think=False,
+                    max_tokens=max_tokens,
                 )
                 data = _extract_json(res.get("response", ""))
                 return data, model_name
@@ -314,7 +316,7 @@ def generate_slides_content(
             f"Generate full content for these {len(batch)} slides:\n"
             f"{json.dumps(batch, indent=2)}\n\nReturn JSON only."
         )
-        data, _ = _llm_json(user_p, system=system, temperature=0.3)
+        data, _ = _llm_json(user_p, system=system, temperature=0.3, num_ctx=16384, max_tokens=8192)
         batch_slides = data.get("slides") or []
         by_idx = {
             int(s.get("slide_index", 0)): s

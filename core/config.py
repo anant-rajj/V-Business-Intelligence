@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     FAST_MODEL: str = "qwen3:14b-q4_K_M"
     MODEL_RAM_BUDGET_GB: float = 12.0
     DEFAULT_NUM_CTX: int = 4096
-    MAX_NUM_CTX: int = 8192
+    MAX_NUM_CTX: int = 32768
     OLLAMA_TIMEOUT_SECONDS: float = 360.0
     OLLAMA_KEEP_ALIVE: str = "15m"
     OLLAMA_FLASH_ATTENTION: str = "1"
