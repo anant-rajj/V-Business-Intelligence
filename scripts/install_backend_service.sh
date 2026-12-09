@@ -50,7 +50,7 @@ cat > "$PLIST" <<PLIST
     <key>CHROMA_TELEMETRY</key><string>False</string>
     <key>OLLAMA_FLASH_ATTENTION</key><string>1</string>
     <key>OLLAMA_KV_CACHE_TYPE</key><string>q8_0</string>
-    <key>OLLAMA_KEEP_ALIVE</key><string>30m</string>
+    <key>OLLAMA_KEEP_ALIVE</key><string>10m</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

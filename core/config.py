@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     DEFAULT_NUM_CTX: int = 4096
     MAX_NUM_CTX: int = 32768
     OLLAMA_TIMEOUT_SECONDS: float = 360.0
-    OLLAMA_KEEP_ALIVE: str = "15m"
+    OLLAMA_KEEP_ALIVE: str = "10m"
     OLLAMA_FLASH_ATTENTION: str = "1"
     OLLAMA_KV_CACHE_TYPE: str = "q8_0"
     OLLAMA_MAX_LOADED_MODELS: str = "1"
