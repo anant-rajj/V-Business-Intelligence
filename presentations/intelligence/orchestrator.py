@@ -21,6 +21,7 @@ from core.database import db
 from presentations.ai_creator import (
     _slugify,
     gather_knowledge_vault,
+    enrich_thin_slides,
     generate_slides_content,
     plan_outline,
     select_design_identity,
@@ -208,7 +209,11 @@ def run_intelligence_engine(
         outline = plan_outline(clean, brief, vault_hits)
 
     _emit(progress_cb, "Writing slide content (local model, batched)...", 52)
-    slides = generate_slides_content(clean, brief, outline, design, vault_hits, strategic_contract=strategic_contract)
+    slide_models: List[str] = []
+    slides = generate_slides_content(clean, brief, outline, design, vault_hits, strategic_contract=strategic_contract, models_out=slide_models)
+
+    _emit(progress_cb, "Polishing thin slides (14B editor pass)...", 62)
+    slides, enriched_n = enrich_thin_slides(clean, brief, slides, strategic_contract=strategic_contract, models_out=slide_models)
 
     _emit(progress_cb, "Auditing chart selection & data provenance...", 68)
     chart_audit = audit_deck_slides(slides)
@@ -289,10 +294,16 @@ def run_intelligence_engine(
         "quality_control": qc,
         "evidence_ledger": ledger.to_json(),
         "chart_audit": chart_audit,
-        "models_used": {"primary": model_used, "offline_only": "true"},
+        "models_used": {
+            "strategy": model_used,
+            "slide_maker": slide_models[0] if slide_models else settings.FAST_MODEL,
+            "slide_maker_fallbacks": slide_models[1:],
+            "offline_only": "true",
+        },
         "created_at": datetime.now().isoformat(),
         "intelligence_engine": "v2",
         "explicit_slide_briefs": len(briefs),
+        "slides_enriched_by_editor": enriched_n,
     }
     spec_path = run_dir / "plan_and_report.json"
     spec_path.write_text(json.dumps(deck_spec, indent=2), encoding="utf-8")
@@ -406,7 +417,11 @@ def run_intelligence_engine(
         "report_path": str(report_path),
         "narrative_arc": arc,
         "explicit_slide_briefs": [b.model_dump() for b in briefs],
-        "models_used": {"primary": model_used},
+        "models_used": {
+            "strategy": model_used,
+            "slide_maker": slide_models[0] if slide_models else settings.FAST_MODEL,
+            "slide_maker_fallbacks": slide_models[1:],
+        },
         "slide_count": len(slides),
         "execution": execution,
     }

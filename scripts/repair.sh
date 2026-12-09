@@ -140,6 +140,18 @@ else
   note "PowerPoint.app not installed — .pptx export still works; live editing needs the app (App Store)"
 fi
 
+# --- 6b. Slide-maker model (14B+3B deck split) ---
+if command -v ollama >/dev/null 2>&1; then
+  if ollama list 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "qwen2.5:3b-instruct"; then
+    ok "Slide-maker model present"
+  else
+    echo "  … pulling slide-maker model (~1.9GB)"
+    ollama pull qwen2.5:3b-instruct >/dev/null 2>&1 \
+      && fixed "Slide-maker model installed" \
+      || note "qwen2.5:3b-instruct pull failed — decks fall back to main model"
+  fi
+fi
+
 # --- 7. Embedding model (RAG retrieval) ---
 if [ -d "$ROOT/models/embeddings/bge-small-en-v1.5" ]; then
   ok "Embedding model present"

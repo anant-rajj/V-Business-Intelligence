@@ -266,17 +266,10 @@ def generate_slides_content(
     design: Dict[str, Any],
     vault_hits: List[Dict[str, Any]],
     strategic_contract: str = "",
+    models_out: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Stage 5: Structured batch-by-batch slide generation (never one short LLM call for whole deck)."""
     skill = get_skill(brief["category"])
-    mastery = retrieve_mastery_guidance(brief["category"], prompt, top_k=3)
-    skill_md_path = settings.BASE_DIR / "skills" / "pitch-deck-editorial" / "SKILL.md"
-    skill_md_excerpt = ""
-    if skill_md_path.exists():
-        try:
-            skill_md_excerpt = skill_md_path.read_text(encoding="utf-8", errors="ignore")[:1200]
-        except Exception:
-            skill_md_excerpt = ""
     vault_block = (
         "\n".join(f"[{h['source']}]: {h['excerpt']}" for h in vault_hits[:6])
         if vault_hits
@@ -285,27 +278,33 @@ def generate_slides_content(
 
     generated: List[Dict[str, Any]] = []
     batch_size = 5 if len(outline) <= 5 else 3
+    # 14B+3B split: the tuned 14B owns strategy (brief/contract/outline);
+    # the fast 3B is the slide maker — it writes the per-slide JSON at
+    # ~2x tok/s with zero thinking overhead. The maker gets a COMPACT
+    # prompt (small models drop instructions in huge prompts); a 14B
+    # enrichment pass afterwards thickens any slide the 3B left shallow.
+    # Any 3B failure falls back to the full model so a batch is never lost.
+    from core.database import db
+    maker_model = settings.FAST_MODEL
+    thinker_model = db.get_setting("active_model", settings.DEFAULT_MODEL)
     for start in range(0, len(outline), batch_size):
         batch = outline[start : start + batch_size]
         system = (
-            "You are a world-class presentation designer and domain expert (McKinsey / Sequoia / ChatGPT-grade). Generate rich, concrete, editable slide content "
-            "for ONLY the requested batch of slides. Return ONLY valid JSON: {\"slides\": [...]}. "
-            "Each slide object MUST contain: slide_index, visual_type, title (Action Title stating a specific conclusion or mechanism, NEVER generic filler), subtitle (1 crisp takeaway line), "
-            "lead_paragraph (2-3 substantive prose sentences, 220-380 chars, explaining the strategic why, causal mechanism, and key implication before the bullets or visual), "
-            "bullets (list of 4-5 substantive strings formatted as 'Bold Lead-In: concrete mechanism, trade-off, unit-economic number, or operational step', 16-28 words each — NEVER generic fluff like 'Empowering innovation'), "
-            "kpis (list of 2-3 dicts {label, value} ONLY when real numbers exist in the request/vault — otherwise []), "
-            "diagram_steps (list of 3-4 dicts {step, detail} when visual_type is diagram_flow, pyramid_funnel, or timeline_roadmap), "
-            "chart (null OR {chart_type: 'column'|'bar'|'line'|'line_markers'|'area'|'area_stacked'|'pie'|'doughnut'|'scatter'|'radar'|'column_stacked'|'bar_stacked'|'funnel'|'waterfall', title, categories: [...], series: [{name, values: [numbers]}]}), "
-            "table (null OR {headers: [...], rows: [[...], [...]]}), "
-            "image_prompt (string or null — ONLY on 2-3 high-impact visual slides such as cover/slide 1, problem/context, or product/experience; write a crisp editorial photography or concept illustration prompt with NO text/words/letters inside the image, matching the deck's vibe), "
-            "visual_instructions (short design note), and notes (4-5 sentence speaker notes explaining the slide narrative, evidence, and any assumptions). "
-            "ZERO-HALLUCINATION & ANTI-SLOP RULES: NEVER invent fake KPI percentages (like '40%' or '60%'); if a metric is not in the user request or Knowledge Vault, omit it or mark '[Est. Benchmark]'. "
-            "BANNED FILLER WORDS: 'leverage', 'synergy', 'holistic', 'best-in-class', 'seamless', 'empowering', 'revolutionizing'. "
-            "When the Knowledge Vault has no domain data for the topic, STILL write complete, realistic, domain-accurate strategic/business content and label any illustrative numbers inline as '(estimate)' or '(illustrative)'. "
-            "NEVER output bracket placeholders like [Brand Name] or [Metric], and NEVER leave bullets empty or generic. "
-            "Write for a business audience: explain jargon on first use, no internal layout codes. "
-            "MATH & METRIC LOGIC: never misinterpret metrics (e.g. NRR < 100% is net contraction, NEVER call <100% NRR 'strong' or 'high'; burn multiple > 2.0x is inefficient).\n"
-            f"Density rules: {skill.density_rules}\n{mastery}\n{skill_md_excerpt}"
+            "You are a presentation content writer. Generate rich slide content for ONLY the requested batch. "
+            "Return ONLY valid JSON: {\"slides\": [...]}. Each slide object MUST contain: "
+            "slide_index, visual_type (keep the requested one), title (action title with a specific conclusion), "
+            "subtitle (1 crisp takeaway), lead_paragraph (2-3 substantive sentences, 220-380 chars, the strategic why), "
+            "bullets (4-5 strings, each 'Bold Lead-In: concrete mechanism, number, or step', 16-28 words — never generic), "
+            "kpis (2-3 dicts {label, value} ONLY with real numbers from request/vault, else []), "
+            "diagram_steps (3-4 dicts {step, detail} for diagram_flow/pyramid_funnel/timeline_roadmap, else []), "
+            "chart (null OR {chart_type, title, categories:[...], series:[{name, values:[numbers]}]}), "
+            "table (null OR {headers:[...], rows:[[...]]}), "
+            "image_prompt (string or null — editorial photo prompt, NO text in image), "
+            "visual_instructions (short design note), notes (4-5 sentence speaker notes). "
+            "Rules: never invent KPI percentages; mark estimates '(estimate)'; no filler words "
+            "(leverage, synergy, holistic, seamless, empowering); never leave bullets empty or duplicate the subtitle; "
+            "when vault has no data, write realistic domain-accurate content and label numbers '(illustrative)'.\n"
+            f"Density rules: {skill.density_rules}"
         )
         contract_block = f"\nStrategic Argument Contract (follow this thesis & logic):\n{strategic_contract[:4000]}\n" if strategic_contract else ""
         user_p = (
@@ -316,7 +315,12 @@ def generate_slides_content(
             f"Generate full content for these {len(batch)} slides:\n"
             f"{json.dumps(batch, indent=2)}\n\nReturn JSON only."
         )
-        data, _ = _llm_json(user_p, system=system, temperature=0.3, num_ctx=16384, max_tokens=8192)
+        data, slide_model = _llm_json(
+            user_p, system=system, temperature=0.3, num_ctx=8192, max_tokens=6144,
+            primary_model=maker_model, fallback_model=thinker_model,
+        )
+        if models_out is not None and slide_model not in models_out:
+            models_out.append(slide_model)
         batch_slides = data.get("slides") or []
         by_idx = {
             int(s.get("slide_index", 0)): s
@@ -347,6 +351,106 @@ def generate_slides_content(
                 }
             )
     return generated
+
+
+def enrich_thin_slides(
+    prompt: str,
+    brief: Dict[str, Any],
+    slides: List[Dict[str, Any]],
+    strategic_contract: str = "",
+    models_out: Optional[List[str]] = None,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """14B editor pass: thicken slides the 3B maker left shallow.
+
+    The swarm split is 3B-drafts / 14B-polish. Only slides missing a
+    lead paragraph, thin bullets, or all evidence fields are sent back
+    to the thinker model — one batched call, never per-slide.
+    """
+    from core.database import db
+
+    def _thin(s: Dict[str, Any]) -> bool:
+        if int(s.get("slide_index", 0)) <= 1:
+            return False
+        if not s.get("lead_paragraph"):
+            return True
+        if len(s.get("bullets") or []) < 3:
+            return True
+        return not any([s.get("kpis"), s.get("chart"), s.get("table"), s.get("diagram_steps")])
+
+    thin = [s for s in slides if _thin(s)]
+    if not thin:
+        return slides, 0
+
+    thinker_model = db.get_setting("active_model", settings.DEFAULT_MODEL)
+    slim = [
+        {
+            "slide_index": s["slide_index"],
+            "visual_type": s.get("visual_type"),
+            "title": s.get("title"),
+            "subtitle": s.get("subtitle"),
+            "lead_paragraph": s.get("lead_paragraph"),
+            "bullets": s.get("bullets"),
+            "kpis": s.get("kpis"),
+            "chart": s.get("chart"),
+            "table": s.get("table"),
+            "diagram_steps": s.get("diagram_steps"),
+        }
+        for s in thin
+    ]
+    system = (
+        "You are a senior presentation editor. The slides below are drafts that are too thin. "
+        "Return ONLY valid JSON {\"slides\": [...]} with the SAME slide_index values and ENRICHED fields: "
+        "lead_paragraph (2-3 substantive sentences, 220-380 chars), bullets (4-5 strings, 'Bold Lead-In: concrete mechanism/number/step'), "
+        "kpis (real numbers only, else []), chart/table/diagram_steps where the visual_type calls for them, notes. "
+        "Never invent KPI percentages; mark estimates '(estimate)'; no filler words."
+    )
+    contract_block = f"\nStrategic Argument Contract:\n{strategic_contract[:4000]}\n" if strategic_contract else ""
+    user_p = (
+        f"Request: {prompt}\nDeck: {brief.get('title')} | Audience: {brief.get('audience')}\n"
+        f"{contract_block}\nEnrich these {len(thin)} thin slides:\n{json.dumps(slim, indent=2)}\nReturn JSON only."
+    )
+    try:
+        data, model_used = _llm_json(
+            user_p, system=system, temperature=0.3, num_ctx=8192, max_tokens=6144,
+            primary_model=thinker_model, fallback_model=settings.FAST_MODEL,
+        )
+    except Exception:
+        return slides, 0
+    if models_out is not None and model_used not in models_out:
+        models_out.append(model_used)
+    by_idx = {
+        int(s.get("slide_index", 0)): s
+        for s in (data.get("slides") or [])
+        if isinstance(s, dict)
+    }
+    enriched = 0
+    for s in slides:
+        e = by_idx.get(int(s.get("slide_index", 0)))
+        if not e:
+            continue
+        for field in ("lead_paragraph", "bullets", "kpis", "chart", "table", "diagram_steps", "notes", "subtitle"):
+            val = e.get(field)
+            if field == "bullets":
+                if isinstance(val, list) and len([b for b in val if str(b).strip()]) > len(s.get("bullets") or []):
+                    s["bullets"] = [str(b).strip() for b in val if str(b).strip()][:5]
+                    enriched += 1
+            elif field in ("kpis", "diagram_steps"):
+                if isinstance(val, list) and val and not s.get(field):
+                    s[field] = val
+                    enriched += 1
+            elif field in ("chart", "table"):
+                if isinstance(val, dict) and val and not s.get(field):
+                    s[field] = val
+                    enriched += 1
+            elif isinstance(val, str) and val.strip():
+                cur = str(s.get(field) or "")
+                if field == "lead_paragraph" and (not cur or len(val) > len(cur)):
+                    s[field] = val.strip()
+                    enriched += 1
+                elif field in ("subtitle", "notes") and (not cur or len(val) > len(cur)):
+                    s[field] = val.strip()
+                    enriched += 1
+    return slides, enriched
 
 
 def _sanitize_chart(chart: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:

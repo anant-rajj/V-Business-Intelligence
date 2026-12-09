@@ -112,6 +112,18 @@ curl -fsS --max-time 5 http://127.0.0.1:11434/api/tags >/dev/null 2>&1 \
 [ "$SKIP_MODELS" -eq 0 ] && ollama list 2>/dev/null | grep -q "vbi-coach-gemma" \
   && ok "Model 'vbi-coach-gemma:latest' present" || true
 
+# Fast slide-maker model for the 14B+3B presentation split (idempotent).
+if [ "$SKIP_MODELS" -eq 0 ] && command -v ollama >/dev/null 2>&1; then
+  if ollama list 2>/dev/null | grep -q "qwen2.5:3b-instruct"; then
+    ok "Slide-maker model 'qwen2.5:3b-instruct' present"
+  else
+    info "Pulling slide-maker model 'qwen2.5:3b-instruct' (~1.9 GB)..."
+    ollama pull qwen2.5:3b-instruct >/dev/null 2>&1 \
+      && ok "Slide-maker model installed" \
+      || warn "Could not pull qwen2.5:3b-instruct — decks will fall back to the main model"
+  fi
+fi
+
 echo "=============================================="
 if [ "$FAIL" -eq 0 ]; then
   echo " Install complete. Next:"
