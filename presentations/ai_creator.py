@@ -508,11 +508,18 @@ def _sanitize_table(table: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
         return None
     rows: List[List[str]] = []
     for r in rows_raw[:6]:
-        if isinstance(r, list) and r:
+        if isinstance(r, dict):
+            # Models often emit row objects keyed by header name.
+            cells = [str(r.get(h) or r.get(str(i)) or "").strip()[:45] for i, h in enumerate(headers)]
+            if any(cells):
+                rows.append(cells)
+        elif isinstance(r, list) and r:
             padded = [str(c).strip()[:45] for c in r[: len(headers)]]
             while len(padded) < len(headers):
                 padded.append("-")
             rows.append(padded)
+        elif r is not None and str(r).strip():
+            rows.append([str(r).strip()[:45]] + ["-"] * (len(headers) - 1))
     if not rows:
         return None
     return {"headers": headers, "rows": rows}
@@ -611,6 +618,17 @@ def validate_and_repair_slides(
             if clean_t is None:
                 repairs.append(f"Slide {idx}: removed malformed table payload")
             s["table"] = clean_t
+
+        # Post-sanitize guard: if every content payload was stripped, the
+        # slide would render as a bare title — demote it to a safe layout
+        # and give it the subtitle as a body line.
+        if idx > 1 and not any([
+            s.get("bullets"), s.get("kpis"), usable_steps,
+            s.get("table"), s.get("chart"),
+        ]):
+            s["visual_type"] = "two_column_cards"
+            s["bullets"] = [s.get("subtitle") or s.get("title") or f"Key point for slide {idx}"]
+            repairs.append(f"Slide {idx}: demoted empty slide to two_column_cards")
 
         # Guarantee speaker notes
         if not s.get("notes"):
