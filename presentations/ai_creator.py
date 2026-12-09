@@ -578,11 +578,16 @@ def validate_and_repair_slides(
         s["title"] = title[:85]
 
         # Ensure non-empty body for content slides (without injecting generic boilerplate)
-        if idx > 1 and not s.get("bullets") and not s.get("kpis") and not s.get("diagram_steps") and not s.get("table") and not s.get("chart"):
+        usable_steps = [
+            d for d in (s.get("diagram_steps") or [])
+            if isinstance(d, dict) and (d.get("step") or d.get("detail"))
+        ]
+        if idx > 1 and not s.get("bullets") and not s.get("kpis") and not usable_steps and not s.get("table") and not s.get("chart"):
             s["bullets"] = [
                 s.get("subtitle") or f"Core takeaway for {title}",
             ]
             repairs.append(f"Slide {idx}: populated empty slide body")
+        s["diagram_steps"] = usable_steps
 
         # Overflow guard: trim overly long bullets cleanly
         trimmed_bullets = []

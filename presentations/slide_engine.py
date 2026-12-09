@@ -590,7 +590,7 @@ def _render_content_slide(slide, spec: Dict[str, Any], theme: ThemeSpec, slide_n
             for d in dsteps if isinstance(d, dict) and (d.get("step") or d.get("detail"))
         ][:5] or bullets[:5]
         n = len(step_items)
-        w = (11.9 - 0.2 * (n - 1)) / n
+        w = (11.9 - 0.2 * (n - 1)) / n if n else 0.0
         track_h = 2.6 if (dsteps and bullets) else 3.4
         for i, txt in enumerate(step_items):
             x = 0.7 + i * (w + 0.2)
