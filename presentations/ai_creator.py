@@ -398,10 +398,12 @@ def enrich_thin_slides(
         for s in thin
     ]
     system = (
-        "You are a senior presentation editor. The slides below are drafts that are too thin. "
-        "Return ONLY valid JSON {\"slides\": [...]} with the SAME slide_index values and ENRICHED fields: "
-        "lead_paragraph (2-3 substantive sentences, 220-380 chars), bullets (4-5 strings, 'Bold Lead-In: concrete mechanism/number/step'), "
-        "kpis (real numbers only, else []), chart/table/diagram_steps where the visual_type calls for them, notes. "
+        "You are a senior presentation editor. The slides below are 3B drafts that are too thin. "
+        "Return ONLY valid JSON {\"slides\": [...]} with the SAME slide_index values. "
+        "For EACH slide return ONLY the fields that are missing or too thin — do not repeat fields already well-filled: "
+        "lead_paragraph (2-3 sentences, 220-380 chars, when missing), bullets (4-5 'Bold Lead-In: mechanism/number' strings, when fewer than 3), "
+        "kpis for big_number/kpi_strip slides, chart for chart_analysis (real categories+series numbers), "
+        "table for comparison_table, diagram_steps for diagram_flow/pyramid_funnel/timeline_roadmap, notes. "
         "Never invent KPI percentages; mark estimates '(estimate)'; no filler words."
     )
     contract_block = f"\nStrategic Argument Contract:\n{strategic_contract[:4000]}\n" if strategic_contract else ""
@@ -411,7 +413,7 @@ def enrich_thin_slides(
     )
     try:
         data, model_used = _llm_json(
-            user_p, system=system, temperature=0.3, num_ctx=8192, max_tokens=6144,
+            user_p, system=system, temperature=0.3, num_ctx=8192, max_tokens=4096,
             primary_model=thinker_model, fallback_model=settings.FAST_MODEL,
         )
     except Exception:
