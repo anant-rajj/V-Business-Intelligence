@@ -23,7 +23,12 @@ echo "==============="
 
 # --- 1. Ollama runtime ---
 if ! curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
-  if command -v ollama >/dev/null 2>&1; then
+  if [ -d "/Applications/Ollama.app" ]; then
+    echo "  … relaunching Ollama.app"
+    open -a Ollama; sleep 5
+    curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1 \
+      && fixed "Ollama server started via app" || fail "Ollama.app won't start server"
+  elif command -v ollama >/dev/null 2>&1; then
     echo "  … starting ollama serve"
     (ollama serve >/dev/null 2>&1 &) ; sleep 4
     curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1 \
