@@ -314,6 +314,10 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
         testItem.target = self
         menu.addItem(testItem)
 
+        let repairItem = NSMenuItem(title: "Repair VBI (fix everything)", action: #selector(repairNow(_:)), keyEquivalent: "")
+        repairItem.target = self
+        menu.addItem(repairItem)
+
         let pptItem = NSMenuItem(title: "PowerPoint Setup…", action: #selector(showPowerPointSetup(_:)), keyEquivalent: "")
         pptItem.target = self
         menu.addItem(pptItem)
@@ -450,6 +454,24 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
                 p.waitUntilExit()
                 cont.resume(returning: String(data: data, encoding: .utf8) ?? "")
             }
+        }
+    }
+
+    /// One-click recovery: runs the full repair.sh pipeline (Ollama, backend,
+    /// models, embeddings, smoke test) and shows the report. No inference is
+    /// submitted afterwards — pure fix-and-report.
+    @objc private func repairNow(_ sender: Any) {
+        Task { @MainActor in
+            stateManager.setState(.thinking)
+            let report = await runRepairScript()
+            stateManager.reset()
+            let ok = report.contains("failed=0")
+            let alert = NSAlert()
+            alert.messageText = ok ? "VBI repair complete — all checks passed" : "VBI repair finished — some checks failed"
+            alert.informativeText = String(report.suffix(1400))
+            alert.addButton(withTitle: "OK")
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
         }
     }
 
