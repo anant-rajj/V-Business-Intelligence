@@ -15,7 +15,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-MODEL = "vbi-coach-gemma:latest"  # shares weights with app — never loads a 2nd model
+MODEL = "vbi-coach-qwen:latest"  # shares weights with app — never loads a 2nd model
 OLLAMA = "http://127.0.0.1:11434/api/chat"
 
 

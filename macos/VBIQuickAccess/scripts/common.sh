@@ -13,8 +13,8 @@ DEFAULT_BACKEND_URL="http://127.0.0.1:8001"
 OLLAMA_URL="http://127.0.0.1:11434"
 
 # Model identifiers — must match the working VBI backend configuration.
-BASE_MODEL="${VBI_BASE_MODEL:-gemma4:12b}"
-VBI_MODEL="${VBI_MODEL:-vbi-coach-gemma:latest}"
+BASE_MODEL="${VBI_BASE_MODEL:-qwen3:14b}"
+VBI_MODEL="${VBI_MODEL:-vbi-coach-qwen:latest}"
 
 info()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 ok()    { printf '\033[1;32m  ✓\033[0m %s\n' "$*"; }

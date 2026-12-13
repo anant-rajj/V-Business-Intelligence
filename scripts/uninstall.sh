@@ -159,13 +159,13 @@ mode_purge() {
   # which could contain unrelated models or a shared runtime.
   echo
   printf 'Optional — Ollama VBI model weights (~8 GB): %s, %s\n' \
-    "vbi-coach-gemma:latest" "gemma4:12b"
+    "vbi-coach-qwen:latest" "qwen3:14b"
   if command -v ollama >/dev/null 2>&1 \
      && confirm "Delete VBI Ollama models? (other Ollama models are kept)"; then
-    ollama rm "vbi-coach-gemma:latest" >/dev/null 2>&1 \
-      && ok "Removed: vbi-coach-gemma:latest"
-    ollama rm "gemma4:12b" >/dev/null 2>&1 \
-      && ok "Removed: gemma4:12b"
+    ollama rm "vbi-coach-qwen:latest" >/dev/null 2>&1 \
+      && ok "Removed: vbi-coach-qwen:latest"
+    ollama rm "qwen3:14b" >/dev/null 2>&1 \
+      && ok "Removed: qwen3:14b"
     warn "Ollama runtime itself kept — remove via: brew uninstall ollama"
   else
     warn "Kept: Ollama model weights"

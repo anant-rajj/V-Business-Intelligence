@@ -145,15 +145,15 @@ else
   note "PowerPoint.app not installed — .pptx export still works; live editing needs the app (App Store)"
 fi
 
-# --- 6b. Slide-maker model (14B+3B deck split) ---
+# --- 6b. Base weights for FAST_MODEL (qwen3:14b backs both coach tag and fast path) ---
 if command -v ollama >/dev/null 2>&1; then
-  if ollama list 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "qwen2.5:3b-instruct"; then
-    ok "Slide-maker model present"
+  if ollama list 2>/dev/null | awk 'NR>1{print $1}' | grep -q "qwen3:14b"; then
+    ok "Base model qwen3:14b present"
   else
-    echo "  … pulling slide-maker model (~1.9GB)"
-    ollama pull qwen2.5:3b-instruct >/dev/null 2>&1 \
-      && fixed "Slide-maker model installed" \
-      || note "qwen2.5:3b-instruct pull failed — decks fall back to main model"
+    echo "  … pulling base model qwen3:14b (~9.3GB)"
+    ollama pull qwen3:14b >/dev/null 2>&1 \
+      && fixed "Base model installed" \
+      || note "qwen3:14b pull failed — run macos/VBIQuickAccess/scripts/install_model.sh"
   fi
 fi
 

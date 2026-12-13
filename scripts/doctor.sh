@@ -32,8 +32,8 @@ command -v ollama >/dev/null 2>&1 && ok "Ollama CLI" || fail "Ollama CLI missing
 if curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
   ok "Ollama server (:11434)"
   MODELS="$(ollama list 2>/dev/null || true)"
-  grep -q "gemma4:12b" <<<"$MODELS"; chk "Base model gemma4:12b" $?
-  grep -q "vbi-coach-gemma" <<<"$MODELS"; chk "Model vbi-coach-gemma:latest" $?
+  grep -q "qwen3:14b" <<<"$MODELS"; chk "Base model qwen3:14b" $?
+  grep -q "vbi-coach-qwen" <<<"$MODELS"; chk "Model vbi-coach-qwen:latest" $?
 else
   fail "Ollama server not reachable"
 fi

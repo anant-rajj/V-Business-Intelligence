@@ -109,19 +109,14 @@ curl -fsS --max-time 5 http://127.0.0.1:8001/api/ping >/dev/null 2>&1 \
   || { "$ROOT/scripts/start_backend.sh" >/dev/null 2>&1 && ok "Backend started" || { warn "Backend not running — start with ./scripts/launch.sh"; FAIL=1; }; }
 curl -fsS --max-time 5 http://127.0.0.1:11434/api/tags >/dev/null 2>&1 \
   && ok "Ollama reachable" || warn "Ollama not reachable"
-[ "$SKIP_MODELS" -eq 0 ] && ollama list 2>/dev/null | grep -q "vbi-coach-gemma" \
-  && ok "Model 'vbi-coach-gemma:latest' present" || true
+[ "$SKIP_MODELS" -eq 0 ] && ollama list 2>/dev/null | grep -q "vbi-coach-qwen" \
+  && ok "Model 'vbi-coach-qwen:latest' present" || true
 
-# Fast slide-maker model for the 14B+3B presentation split (idempotent).
+# Base weights backing vbi-coach-qwen (idempotent — install_model.sh pulls them).
 if [ "$SKIP_MODELS" -eq 0 ] && command -v ollama >/dev/null 2>&1; then
-  if ollama list 2>/dev/null | grep -q "qwen2.5:3b-instruct"; then
-    ok "Slide-maker model 'qwen2.5:3b-instruct' present"
-  else
-    info "Pulling slide-maker model 'qwen2.5:3b-instruct' (~1.9 GB)..."
-    ollama pull qwen2.5:3b-instruct >/dev/null 2>&1 \
-      && ok "Slide-maker model installed" \
-      || warn "Could not pull qwen2.5:3b-instruct — decks will fall back to the main model"
-  fi
+  ollama list 2>/dev/null | grep -q "qwen3:14b" \
+    && ok "Base model 'qwen3:14b' present" \
+    || warn "Base model 'qwen3:14b' missing — run macos/VBIQuickAccess/scripts/install_model.sh"
 fi
 
 echo "=============================================="

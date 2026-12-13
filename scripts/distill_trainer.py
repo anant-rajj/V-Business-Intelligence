@@ -9,7 +9,7 @@ a markdown flashcard doc is written to knowledge_library/distilled/ for immediat
 Runs until stopped (Ctrl+C) or MAX_PAIRS reached. Resumable via progress file.
 
 Usage:
-    .venv/bin/python scripts/distill_trainer.py [--pairs 2000] [--batch 10] [--model vbi-coach-gemma:latest]
+    .venv/bin/python scripts/distill_trainer.py [--pairs 2000] [--batch 10] [--model vbi-coach-qwen:latest]
 """
 
 from __future__ import annotations
@@ -244,7 +244,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pairs", type=int, default=2000, help="total pairs target")
     ap.add_argument("--batch", type=int, default=8, help="pairs per generation round")
-    ap.add_argument("--model", type=str, default="vbi-coach-gemma:latest")
+    ap.add_argument("--model", type=str, default="vbi-coach-qwen:latest")
     ap.add_argument("--sleep", type=int, default=5, help="seconds between rounds")
     args = ap.parse_args()
 
