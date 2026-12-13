@@ -94,6 +94,48 @@ vbi stop       # tear everything down, unload models
 ./scripts/doctor.sh   # read-only health check
 ```
 
+## Download
+
+**Option A — pre-built Quick Access app** (macOS 13+, Apple Silicon):
+
+```bash
+# download the companion app from the latest release
+curl -fL -o vbi-quick-access.zip \
+  https://github.com/anant-rajj/V-Business-Intelligence/releases/latest/download/VBIQuickAccess.zip
+unzip vbi-quick-access.zip
+open VBIQuickAccess.app
+```
+
+Or grab it from [Releases](https://github.com/anant-rajj/V-Business-Intelligence/releases) —
+`VBIQuickAccess.zip` contains the signed menu-bar companion. Note: the companion needs the
+backend running (`http://127.0.0.1:8001`), so for a full install use Option B.
+
+**Option B — full platform from source** (recommended):
+
+```bash
+git clone https://github.com/anant-rajj/V-Business-Intelligence.git
+cd V-Business-Intelligence
+./scripts/install.sh     # backend + models + companion — one command
+```
+
+## Uninstall
+
+```bash
+cd V-Business-Intelligence
+./scripts/uninstall.sh   # interactive menu — removes app, services, models, configs
+```
+
+Or manually:
+
+```bash
+vbi stop                                        # stop backend + companion + unload models
+launchctl bootout gui/$(id -u)/ai.vbi.backend   # remove backend service
+launchctl bootout gui/$(id -u)/com.vbi.quickaccess
+rm ~/Library/LaunchAgents/ai.vbi.backend.plist ~/Library/LaunchAgents/com.vbi.quickaccess.plist
+rm -rf ~/V-Business-Intelligence ~/.config/vbi-quick-access
+ollama rm vbi-coach-gemma   # remove VBI model weights (other Ollama models untouched)
+```
+
 ## Requirements
 
 | | |
