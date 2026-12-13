@@ -344,6 +344,12 @@ final class QuickAccessCoordinator: NSObject, ObservableObject, NSMenuDelegate {
         quit.target = self
         menu.addItem(quit)
 
+        menu.addItem(.separator())
+
+        let credit = NSMenuItem(title: "Built by Anant Rajj", action: nil, keyEquivalent: "")
+        credit.isEnabled = false
+        menu.addItem(credit)
+
         // Stealth mode: normal click shows a battery decoy menu with live
         // charge state; Control+Click opens the real VBI menu.
         item.menu = nil
