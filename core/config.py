@@ -33,9 +33,9 @@ class Settings(BaseSettings):
     # Local Ollama Inference (tuned for 16 GB Unified RAM, 10-12 GB model budget)
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     DEFAULT_BACKEND: str = "ollama"
-    DEFAULT_MODEL: str = "vbi-coach-qwen:latest"
-    FAST_MODEL: str = "qwen2.5:3b-instruct"
-    QA_MODEL: str = "qwen2.5:3b-instruct"
+    DEFAULT_MODEL: str = "huihui_ai/qwen3-abliterated:14b"
+    FAST_MODEL: str = "huihui_ai/qwen3-abliterated:14b"
+    QA_MODEL: str = "huihui_ai/qwen3-abliterated:14b"
     MODEL_RAM_BUDGET_GB: float = 12.0
     DEFAULT_NUM_CTX: int = 4096
     MAX_NUM_CTX: int = 32768
